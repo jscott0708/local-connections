@@ -40,7 +40,7 @@ import java.util.zip.ZipOutputStream
  * TODO-VERIFY: all of this on the real Kompakt screen.
  */
 class MainActivity : Activity() {
-    private enum class Screen { HOME, RUNNING, RUNS, SETTINGS, SCAN_H10, SCAN_STRYD, SCAN_STRYD2, HELP }
+    private enum class Screen { HOME, RUNNING, RUNS, RUN, SETTINGS, SCAN_H10, SCAN_STRYD, SCAN_STRYD2, HELP }
 
     private lateinit var settings: Settings
     private lateinit var root: LinearLayout
@@ -84,7 +84,7 @@ class MainActivity : Activity() {
     private fun render() {
         root.removeAllViews()
         when (screen) {
-            Screen.HOME -> home(); Screen.RUNNING -> running(); Screen.RUNS -> runs(); Screen.SETTINGS -> settingsScreen()
+            Screen.HOME -> home(); Screen.RUNNING -> running(); Screen.RUNS -> runs(); Screen.RUN -> runDetail(); Screen.SETTINGS -> settingsScreen()
             Screen.SCAN_H10 -> scan("h10"); Screen.SCAN_STRYD -> scan("stryd"); Screen.SCAN_STRYD2 -> scan("stryd2"); Screen.HELP -> help()
         }
     }
@@ -226,11 +226,128 @@ class MainActivity : Activity() {
         if (list.isEmpty()) text("No runs yet.", 20f)
         for (r in list) {
             val synced = st.get(r.name)?.let { File(dir, r.name).length() == it.size } == true
-            text(SimpleDateFormat("EEE MMM d, HH:mm", Locale.US).format(Date(r.startMs)) + "\n" +
+            button(SimpleDateFormat("EEE MMM d, HH:mm", Locale.US).format(Date(r.startMs)) + "\n" +
                 Fmt.clock(r.durationS, true) + "   " + Fmt.distance(r.distM, settings.units) + " " + settings.units.label +
-                "   HR " + (r.avgHr ?: "--") + "   " + (if (synced) "synced \u2713" else "waiting"), 18f)
+                "   HR " + (r.avgHr ?: "--") + "   " + (if (synced) "synced \u2713" else "waiting"), 17f, 92) { openRun(r) }
         }
         button("Back") { show(Screen.HOME) }
+    }
+
+    // ------------------------------------------------------------------ RUN VIEWER
+    private var runInfo: Storage.RunInfo? = null
+    private var series: RunSeries? = null
+    private var seriesMsg = ""
+    private var runTab = 0                       // 0 graphs, 1 splits, 2 averages
+    private var splitUnits: Units = Units.MILES
+    private var chartCursor = 0
+    private var readout: TextView? = null
+    private var chart: RunChartView? = null
+
+    private fun openRun(r: Storage.RunInfo) {
+        runInfo = r; series = null; seriesMsg = "Loading…"; runTab = 0; chartCursor = 0; splitUnits = settings.units
+        show(Screen.RUN)
+        val raw = Storage.rawFile(this, Storage.baseName(File(r.name)))
+        Thread {
+            var msg = ""; var res: RunSeries? = null
+            if (!raw.exists()) msg = "The detailed log for this run is no longer on the phone (it is removed after it has synced and the keep-days setting has passed), so it cannot be graphed. The .fit file is still on the server."
+            else try { res = RunSeries.build(raw); if (res.n < 2) { msg = "This run is too short to graph."; res = null } } catch (e: Exception) { msg = "Could not read this run's log: ${e.message}" }
+            ui.post { if (runInfo === r) { series = res; seriesMsg = msg; if (screen == Screen.RUN) render() } }
+        }.start()
+    }
+
+    private fun readoutText(s: RunSeries, i: Int, u: Units): String {
+        fun v(x: Int) = if (x < 0) "--" else x.toString()
+        val pace = chart?.paceSmooth?.get(i)?.let { Fmt.pace(it, u) } ?: "--"
+        val sb = StringBuilder()
+        sb.append("Time ${Fmt.clock(i.toLong())}    Distance ${Fmt.distance(s.dist[i], u)} ${u.label}\n")
+        sb.append("Heart ${v(s.hr[i])}    Pace $pace /${u.label}\n")
+        sb.append("Cadence ${v(s.cad[i])}" + (if (s.twoPods) "   (L ${v(s.cadL[i])}  R ${v(s.cadR[i])})" else "") + "\n")
+        sb.append("Power ${v(s.pw[i])} W" + (if (s.twoPods) "   (L ${v(s.pwL[i])}  R ${v(s.pwR[i])})" else ""))
+        if (s.twoPods && s.pwL[i] >= 0 && s.pwR[i] >= 0 && s.pwL[i] + s.pwR[i] > 0) {
+            val r = Math.round(s.pwR[i] * 100.0 / (s.pwL[i] + s.pwR[i])).toInt(); sb.append("\nBalance  L ${100 - r}% / R $r%")
+        }
+        return sb.toString()
+    }
+
+    private fun runDetail() {
+        val r = runInfo ?: run { show(Screen.RUNS); return }
+        text(SimpleDateFormat("EEE MMM d, HH:mm", Locale.US).format(Date(r.startMs)), 22f, true)
+        val s = series
+        if (s == null) { text(seriesMsg, 18f); button("Back") { show(Screen.RUNS) }; return }
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun tab(label: String, n: Int) {
+            val b = Button(this).apply {
+                text = label; textSize = 18f; isAllCaps = false
+                setTextColor(if (runTab == n) Color.WHITE else Color.BLACK)
+                background = GradientDrawable().apply { setColor(if (runTab == n) Color.BLACK else Color.WHITE); setStroke(dp(3), Color.BLACK); cornerRadius = 0f }
+                setOnClickListener { runTab = n; render() }
+                layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
+            }
+            row.addView(b)
+        }
+        tab("Graphs", 0); tab("Splits", 1); tab("Averages", 2)
+        root.addView(row)
+        when (runTab) { 0 -> runGraphs(s); 1 -> runSplits(s); else -> runAverages(s) }
+        button("Back") { show(Screen.RUNS) }
+    }
+
+    private fun runGraphs(s: RunSeries) {
+        val u = settings.units
+        val ro = text("", 18f); readout = ro
+        val cv = RunChartView(this, s, u) { i -> chartCursor = i; ro.text = readoutText(s, i, u) }
+        chart = cv
+        chartCursor = chartCursor.coerceIn(0, s.n - 1); cv.cursor = chartCursor; ro.text = readoutText(s, chartCursor, u)
+        root.addView(cv)
+        val steps = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun step(label: String, d: Int) {
+            steps.addView(Button(this).apply {
+                text = label; textSize = 16f; isAllCaps = false; setTextColor(Color.BLACK)
+                background = GradientDrawable().apply { setColor(Color.WHITE); setStroke(dp(2), Color.BLACK); cornerRadius = 0f }
+                setOnClickListener { chartCursor = (chartCursor + d).coerceIn(0, s.n - 1); cv.cursor = chartCursor; ro.text = readoutText(s, chartCursor, u) }
+                layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
+            })
+        }
+        step("-30s", -30); step("-1s", -1); step("+1s", 1); step("+30s", 30)
+        root.addView(steps)
+        text("Touch and drag on the graphs, or use the buttons, to read any moment. Pace is a 5-second average.", 14f)
+    }
+
+    private fun runSplits(s: RunSeries) {
+        val u = splitUnits
+        button(if (u == Units.MILES) "Showing miles  (tap for km)" else "Showing km  (tap for miles)", 18f, 52) { splitUnits = if (u == Units.MILES) Units.KM else Units.MILES; render() }
+        val rows = s.splits(u.metersPer)
+        if (rows.isEmpty()) { text("Not enough distance for a split yet.", 18f); return }
+        val tv = text("", 16f); tv.typeface = Typeface.MONOSPACE
+        val sb = StringBuilder(String.format(Locale.US, "%-4s%7s%8s%5s%5s%5s\n", "#", "Time", "Pace", "HR", "Pwr", "Cad"))
+        fun x(v: Int?) = v?.toString() ?: "--"
+        var partial: SplitNote? = null
+        for (r in rows) {
+            val pace = Fmt.pace(r.distM / r.timeS, u)
+            sb.append(String.format(Locale.US, "%-4s%7s%8s%5s%5s%5s\n", if (r.partial) "${r.number}*" else "${r.number}", Fmt.clock(Math.round(r.timeS)), pace, x(r.hr), x(r.power), x(r.cadence)))
+            if (r.partial) partial = SplitNote(r.distM)
+        }
+        tv.text = sb.toString()
+        text("Pace is per ${u.label}. " + (partial?.let { "* last split is only ${Fmt.distance(it.distM, u)} ${u.label}; its pace is for that distance." } ?: ""), 14f)
+    }
+    private class SplitNote(val distM: Double)
+
+    private fun runAverages(s: RunSeries) {
+        val m = s.summary(); val u = settings.units
+        fun v(x: Int?, unit: String = "") = x?.let { "$it$unit" } ?: "--"
+        val sb = StringBuilder()
+        sb.append("Time        ${Fmt.clock(m.durationS.toLong(), true)}\n")
+        sb.append("Distance    ${Fmt.distance(m.distM, u)} ${u.label}\n")
+        sb.append("Avg pace    ${Fmt.pace(m.avgSpeed, u)} /${u.label}\n")
+        sb.append("Best pace   ${Fmt.pace(m.maxSpeed, u)} /${u.label}  (5 s)\n\n")
+        sb.append("Heart rate  avg ${v(m.avgHr)}   max ${v(m.maxHr)}   min ${v(m.minHr)}\n")
+        sb.append("HRV (RMSSD) ${v(m.rmssd, " ms")}\n\n")
+        sb.append("Cadence     avg ${v(m.avgCad)}" + (if (s.twoPods) "   L ${v(m.avgCadL)}  R ${v(m.avgCadR)}" else "") + "\n")
+        sb.append("Power       avg ${v(m.avgPower, " W")}   max ${v(m.maxPower, " W")} (5 s)\n")
+        if (s.twoPods) {
+            sb.append("            L ${v(m.avgPowerL, " W")}   R ${v(m.avgPowerR, " W")}\n")
+            m.balanceRightPct?.let { sb.append("Balance     L ${100 - it}% / R $it%\n") }
+        }
+        val tv = text(sb.toString(), 18f); tv.typeface = Typeface.MONOSPACE
     }
 
     // ------------------------------------------------------------------ SETTINGS

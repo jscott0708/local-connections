@@ -488,3 +488,37 @@ class SmsTests {
     }
     @Test fun singlePendingNoCatchUp() { val q = SmsQueue(); q.enqueue(SmsQueue.Pending(1, "t", "Mi", 500)); assertEquals(1, q.plan().size) }
 }
+
+class RunSeriesTests {
+    @Test fun matchesFitAndSplitsAddUp() {
+        val d = tmpDir(); val log = File(d, "a.raw.jsonl"); FakeRun.write(log)
+        val r = FitBuilder.build(log, File(d, "a.fit"))
+        val s = RunSeries.build(log)
+        assertEquals(r.records, s.n)
+        assertEquals(r.distanceM, s.dist[s.n - 1], 1.0)
+        val sp = s.splits(1000.0)
+        assertTrue(sp.size >= 2)
+        assertEquals(s.dist[s.n - 1], sp.sumOf { it.distM }, 1e-6)
+        assertEquals((s.n - 1).toDouble(), sp.sumOf { it.timeS }, 1e-6)
+        assertEquals(1000.0, sp[0].distM, 1e-9); assertFalse(sp[0].partial)
+        assertEquals(230, sp[0].power); assertEquals(172, sp[0].cadence)
+        val sm = s.summary()
+        assertEquals(230, sm.avgPower); assertEquals(172, sm.avgCad); assertNull(sm.balanceRightPct)
+        assertTrue(sm.rmssd != null)
+        val mi = s.splits(1609.344); assertEquals(sm.distM, mi.sumOf { it.distM }, 1e-6)
+    }
+    @Test fun twoPodsGiveLeftRightAndBalance() {
+        val d = tmpDir(); val log = File(d, "b.raw.jsonl"); val w = JsonlWriter(log); val T = FakeRun.T0
+        w.write(LogLines.event(T, 1000, "start"))
+        for (s in 1..30) {
+            val t = T + s * 1000L; val m = 1000L + s * 1000L
+            w.write(LogLines.rsc(t, m, RscReading(3.0, 170, 1.0, s * 3.0, true), "stryd")); w.write(LogLines.rsc(t, m, RscReading(3.0, 174, 1.0, s * 3.0, true), "stryd2"))
+            w.write(LogLines.raw(t, m, "stryd", "00002a63-0000-1000-8000-00805f9b34fb", Parsers.hexToBytes("2000c8000000"))) // 200 W
+            w.write(LogLines.raw(t, m, "stryd2", "00002a63-0000-1000-8000-00805f9b34fb", Parsers.hexToBytes("20002c010000"))) // 300 W
+        }
+        w.close()
+        val s = RunSeries.build(log); val sm = s.summary()
+        assertTrue(s.twoPods); assertEquals(200, sm.avgPowerL); assertEquals(300, sm.avgPowerR); assertEquals(250, sm.avgPower)
+        assertEquals(60, sm.balanceRightPct); assertEquals(170, sm.avgCadL); assertEquals(174, sm.avgCadR)
+    }
+}
