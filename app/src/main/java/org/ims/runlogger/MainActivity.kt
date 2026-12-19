@@ -114,6 +114,11 @@ class MainActivity : Activity() {
         val live = RecordingService.live
         text("IMS Run Logger", 26f, true)
         button("Start run", 40f, 150) { requestThen(neededForRun()) { startRun() } }
+        fun b(v: Int?) = if (v == null) "--" else "$v%" + (if (v <= 20) " LOW" else "")
+        text("BATTERIES", 16f, true)
+        text("Heart strap  " + b(live.h10Battery ?: settings.h10Battery.takeIf { it >= 0 }), 28f, true)
+        text((if (settings.stryd2Mac != null) "Stryd left  " else "Stryd  ") + b(live.strydBattery ?: settings.strydBattery.takeIf { it >= 0 }), 28f, true)
+        if (settings.stryd2Mac != null) text("Stryd right  " + b(live.stryd2Battery ?: settings.stryd2Battery.takeIf { it >= 0 }), 28f, true)
         text("Heart: " + sensorLine(settings.h10Mac, live.h10, live.h10Battery ?: settings.h10Battery.takeIf { it >= 0 }), 20f)
         text((if (settings.stryd2Mac != null) "Stryd L: " else "Stryd: ") + sensorLine(settings.strydMac, live.stryd, live.strydBattery ?: settings.strydBattery.takeIf { it >= 0 }), 20f)
         if (settings.stryd2Mac != null) text("Stryd R: " + sensorLine(settings.stryd2Mac, live.stryd2, live.stryd2Battery ?: settings.stryd2Battery.takeIf { it >= 0 }), 20f)
