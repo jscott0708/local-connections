@@ -5,6 +5,7 @@ import android.bluetooth.*
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import org.ims.runlogger.core.HrReading
 import org.ims.runlogger.core.Parsers
 import org.ims.runlogger.core.PowerReading
@@ -40,6 +41,23 @@ class BleSensor(private val ctx: Context, private val role: String, private val 
         val DIS_CHRS = mapOf(u16(0x2A29) to "mfr", u16(0x2A24) to "model", u16(0x2A26) to "fw", u16(0x2A25) to "serial", u16(0x2A28) to "sw")
         val BACKOFF_MS = longArrayOf(2000, 5000, 10000)
         const val LATER_MS = 30000L
+
+        /** Android's Bluetooth stack is flaky when two devices connect and discover services at once, so setup is done one sensor at a time. */
+        private val gateQueue = ArrayDeque<BleSensor>()
+        private var gateHolder: BleSensor? = null
+        private val gateHandler = Handler(Looper.getMainLooper())
+        private fun gateAcquire(s: BleSensor) { if (gateHolder === s || gateQueue.contains(s)) return; gateQueue.addLast(s); gateNext() }
+        private fun gateRelease(s: BleSensor) {
+            gateQueue.remove(s)
+            if (gateHolder === s) { gateHolder = null; gateHandler.removeCallbacksAndMessages(null); gateNext() }
+        }
+        private fun gateNext() {
+            if (gateHolder != null) return
+            val n = gateQueue.removeFirstOrNull() ?: return
+            gateHolder = n
+            gateHandler.postDelayed({ gateRelease(n) }, 15000)     // never hold the gate longer than 15 s
+            n.doConnect()
+        }
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -50,6 +68,12 @@ class BleSensor(private val ctx: Context, private val role: String, private val 
     private val ops = ArrayDeque<() -> Unit>()
     private var busy = false
     private val dis = HashMap<String, String>()
+    private var earlyDrops = 0
+    private var safeMode = false          // after repeated early drops: only the standard data characteristics are used
+    private var connectedAt = 0L
+    private var extrasStarted = false
+    private var setupDone = false
+    private val opTimeout = Runnable { l.onLog(role, "gatt op timed out, moving on"); next() }
     private var batteryChr: BluetoothGattCharacteristic? = null
     private val batteryTick = object : Runnable { override fun run() { batteryChr?.let { enqueue { gatt?.readCharacteristic(it) } }; if (!stopped) main.postDelayed(this, 10 * 60_000L) } }
 
@@ -57,26 +81,30 @@ class BleSensor(private val ctx: Context, private val role: String, private val 
 
     fun stop() {
         stopped = true
+        gateRelease(this)
         main.removeCallbacksAndMessages(null)
         try { gatt?.disconnect(); gatt?.close() } catch (_: Exception) { }
         gatt = null
     }
 
-    private fun connect() {
-        if (stopped) return
-        l.onState(role, "searching…", false)
+    private fun connect() { if (!stopped) { l.onState(role, "searching…", false); gateAcquire(this) } }
+
+    private fun doConnect() {
+        if (stopped) { gateRelease(this); return }
         try {
             val mgr = ctx.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
             val dev = mgr.adapter.getRemoteDevice(mac)
             ops.clear(); busy = false
+            extrasStarted = false; setupDone = false
             gatt = dev.connectGatt(ctx, false, cb, BluetoothDevice.TRANSPORT_LE)
-        } catch (e: Exception) { l.onLog(role, "connect error: ${e.message}"); scheduleReconnect() }
+        } catch (e: Exception) { l.onLog(role, "connect error: ${e.message}"); gateRelease(this); scheduleReconnect() }
     }
 
     private fun scheduleReconnect() {
         if (stopped) return
         try { gatt?.close() } catch (_: Exception) { }
         gatt = null
+        gateRelease(this)
         val delay = if (attempt < BACKOFF_MS.size) BACKOFF_MS[attempt] else LATER_MS
         attempt++
         failedInARow++
@@ -89,10 +117,38 @@ class BleSensor(private val ctx: Context, private val role: String, private val 
     // ---- GATT operation queue (Android allows one operation at a time)
     private fun enqueue(op: () -> Unit) { ops.addLast(op); if (!busy) next() }
     private fun next() {
+        main.removeCallbacks(opTimeout)
         val op = ops.removeFirstOrNull()
-        if (op == null) { busy = false; return }
+        if (op == null) {
+            busy = false
+            if (!setupDone) { setupDone = true; gateRelease(this); startExtras() }   // standard data is subscribed: let the other sensor connect
+            return
+        }
         busy = true
+        main.postDelayed(opTimeout, 4000)
         try { op() } catch (e: Exception) { l.onLog(role, "gatt op failed: ${e.message}"); next() }
+    }
+
+    /** Everything else that can notify is logged raw, but only after the data we care about is flowing. */
+    private fun startExtras() {
+        val g = gatt ?: return
+        if (safeMode) { l.onLog(role, "safe mode: extra characteristics skipped"); return }
+        extrasStarted = true
+        main.postDelayed({
+            for (svc in g.services) for (c in svc.characteristics) {
+                val isNotify = c.properties and (BluetoothGattCharacteristic.PROPERTY_NOTIFY or BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0
+                if (isNotify && c.uuid != HR_CHR && c.uuid != RSC_CHR && c.uuid != CP_CHR && c.uuid != u16(0x2A05)) enqueue { enableNotify(g, c) }
+            }
+        }, 1500)
+    }
+
+    private fun enableNotify(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
+        if (!g.setCharacteristicNotification(c, true)) { l.onLog(role, "subscribe failed ${c.uuid}"); next(); return }
+        val d = c.getDescriptor(CCCD)
+        if (d == null) { l.onLog(role, "no CCCD ${c.uuid}"); next(); return }
+        val indicate = c.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY == 0
+        val v = if (indicate) BluetoothGattDescriptor.ENABLE_INDICATION_VALUE else BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        @Suppress("DEPRECATION") run { d.value = v; if (!g.writeDescriptor(d)) { l.onLog(role, "subscribe write failed ${c.uuid}"); next() } }
     }
 
     private val cb = object : BluetoothGattCallback() {
@@ -100,10 +156,14 @@ class BleSensor(private val ctx: Context, private val role: String, private val 
             main.post {
                 if (stopped) return@post
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    connectedAt = SystemClock.elapsedRealtime()
                     l.onLog(role, "connected"); l.onState(role, "connected", true)
                     main.postDelayed({ try { g.discoverServices() } catch (_: Exception) { } }, 300)
                 } else {
-                    l.onLog(role, "disconnected (status $status)"); l.onState(role, "searching…", false)
+                    val up = SystemClock.elapsedRealtime() - connectedAt
+                    l.onLog(role, "disconnected (status $status) after ${up} ms"); l.onState(role, "searching…", false)
+                    if (extrasStarted && !safeMode && up < 8000 && ++earlyDrops >= 2) { safeMode = true; l.onLog(role, "safe mode on: extra characteristics will not be subscribed") }
+                    main.removeCallbacks(opTimeout); ops.clear(); busy = false
                     main.removeCallbacks(batteryTick)
                     scheduleReconnect()
                 }
@@ -114,30 +174,31 @@ class BleSensor(private val ctx: Context, private val role: String, private val 
             main.post {
                 if (stopped) return@post
                 attempt = 0; failedInARow = 0
-                var wantHr = false
-                for (svc in g.services) for (c in svc.characteristics) {
-                    val isNotify = c.properties and (BluetoothGattCharacteristic.PROPERTY_NOTIFY or BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0
-                    if (svc.uuid == DIS_SVC && DIS_CHRS.containsKey(c.uuid) && c.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0) enqueue { g.readCharacteristic(c) }
-                    if (svc.uuid == BAT_SVC && c.uuid == BAT_CHR) { batteryChr = c; enqueue { g.readCharacteristic(c) } }
-                    if (isNotify) { enqueue { enableNotify(g, c) } }
-                    if (c.uuid == HR_CHR) wantHr = true
+                // Full table of what the sensor offers, so nothing is guessed.
+                val sb = StringBuilder("gatt status $status; ")
+                for (svc in g.services) {
+                    sb.append(svc.uuid.toString().substring(0, 8)).append('[')
+                    for (c in svc.characteristics) sb.append(c.uuid.toString().substring(0, 8)).append(':').append(Integer.toHexString(c.properties)).append(' ')
+                    sb.append("] ")
                 }
-                l.onLog(role, "services ready (hr=$wantHr)")
+                l.onLog(role, sb.toString())
+                val prio = listOf(HR_CHR, RSC_CHR, CP_CHR)
+                val all = g.services.flatMap { s -> s.characteristics.map { s to it } }
+                fun notifies(c: BluetoothGattCharacteristic) = c.properties and (BluetoothGattCharacteristic.PROPERTY_NOTIFY or BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0
+                // 1. the data we decode, first
+                for (u in prio) all.firstOrNull { it.second.uuid == u && notifies(it.second) }?.let { (_, c) -> enqueue { enableNotify(g, c) } }
+                // 2. battery and device info
+                for ((svc, c) in all) {
+                    if (svc.uuid == BAT_SVC && c.uuid == BAT_CHR) { batteryChr = c; enqueue { g.readCharacteristic(c) } }
+                    if (svc.uuid == DIS_SVC && DIS_CHRS.containsKey(c.uuid) && c.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0) enqueue { g.readCharacteristic(c) }
+                }
+                if (ops.isEmpty() && !busy) next()
                 main.removeCallbacks(batteryTick); main.postDelayed(batteryTick, 10 * 60_000L)
             }
         }
 
-        private fun enableNotify(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
-            if (!g.setCharacteristicNotification(c, true)) { l.onLog(role, "subscribe failed ${c.uuid}"); next(); return }
-            val d = c.getDescriptor(CCCD)
-            if (d == null) { l.onLog(role, "no CCCD ${c.uuid}"); next(); return }
-            val indicate = c.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY == 0
-            val v = if (indicate) BluetoothGattDescriptor.ENABLE_INDICATION_VALUE else BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-            @Suppress("DEPRECATION") run { d.value = v; if (!g.writeDescriptor(d)) { l.onLog(role, "subscribe write failed ${c.uuid}"); next() } }
-        }
-
         override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) {
-            if (status != BluetoothGatt.GATT_SUCCESS) l.onLog(role, "subscribe status $status for ${d.characteristic.uuid}")
+            l.onLog(role, "subscribe ${d.characteristic.uuid.toString().substring(0, 8)} status $status")
             main.post { next() }
         }
 

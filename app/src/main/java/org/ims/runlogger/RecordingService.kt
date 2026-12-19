@@ -235,7 +235,6 @@ class RecordingService : Service(), SensorListener {
         synchronized(lock) { if (r.watts >= 0) { power = r.watts; powerAt = mono() } }
     }
     override fun onRaw(role: String, chr: UUID, value: ByteArray) {
-        if (chr == BleSensor.HR_CHR || chr == BleSensor.RSC_CHR) return          // already logged in decoded form
         synchronized(lock) { log { t, m -> LogLines.raw(t, m, role, chr.toString(), value) } }
     }
     override fun onBattery(role: String, pct: Int) = synchronized(lock) {
