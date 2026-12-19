@@ -55,6 +55,45 @@ class ParserTests {
     }
 }
 
+class RealSensorPacketTests {
+    private fun h(s: String) = Parsers.hexToBytes(s)
+    @Test fun strydCyclingPowerFromRealLog() {
+        assertEquals(34, Parsers.power(h("2000220001006602"))!!.watts)
+        assertEquals(56, Parsers.power(h("200038000900 0215".replace(" ", "")))!!.watts)
+        assertEquals(0, Parsers.power(h("00000000"))!!.watts)
+    }
+    @Test fun strydRscFromRealLog() {
+        val r = Parsers.rsc(h("07790064340000000000"))!!
+        assertEquals(0.47265625, r.speedMps, 1e-6); assertEquals(100, r.cadenceSpm); assertEquals(0.52, r.strideLengthM!!, 1e-9); assertEquals(0.0, r.totalDistanceM!!, 1e-9); assertTrue(r.running)
+        val d = Parsers.rsc(h("079300643d000a000000"))!!
+        assertEquals(1.0, d.totalDistanceM!!, 1e-9)
+        val idle = Parsers.rsc(h("03000000000000000000"))!!
+        assertEquals(0.0, idle.speedMps, 0.0); assertFalse(idle.running)
+    }
+    @Test fun h10FromRealLog() {
+        assertEquals(78 to listOf(788), Parsers.heartRate(h("104e2703"))!!.let { it.bpm to it.rrMs })
+        assertEquals(listOf(787, 792), Parsers.heartRate(h("104e26032b03"))!!.rrMs)
+        assertEquals(81 to emptyList<Int>(), Parsers.heartRate(h("0051"))!!.let { it.bpm to it.rrMs })
+    }
+    @Test fun powerFromRawPacketsReachesTheFit() {
+        val d = tmpDir(); val log = File(d, "a.raw.jsonl"); val w = JsonlWriter(log); val T = FakeRun.T0
+        w.write(LogLines.event(T, 0, "start"))
+        for (s in 1..10) { w.write(LogLines.raw(T + s * 1000L, s * 1000L, "stryd", "00002a63-0000-1000-8000-00805f9b34fb", Parsers.hexToBytes("2000220001006602"))) }
+        w.close()
+        FitBuilder.build(log, File(d, "a.fit"))
+        val recs = FitDecoder.decode(File(d, "a.fit")).filter { it.global == 20 }
+        assertEquals(34L, recs[5].fields[7])
+    }
+    @Test fun realLogIfProvided() {
+        val p = System.getProperty("real.log") ?: return
+        val d = tmpDir(); val r = FitBuilder.build(File(p), File(d, "real.fit"))
+        FitDecoder.decode(File(d, "real.fit"))
+        println("REAL LOG: records=${r.records} hrv=${r.hrvValues} dist=${r.distanceM} m avgHr=${r.avgHr} timer=${r.timerMs / 1000}s")
+        val recs = FitDecoder.decode(File(d, "real.fit")).filter { it.global == 20 }
+        println("REAL LOG power values seen: " + recs.mapNotNull { (it.fields[7] as? Long)?.takeIf { v -> v != 0xFFFFL } }.distinct().sorted())
+    }
+}
+
 class DistanceTests {
     @Test fun continuousAcrossReconnect() {
         val d = DistanceTracker()

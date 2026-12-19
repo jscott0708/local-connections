@@ -75,6 +75,8 @@ object Parsers {
         return PowerReading(s16(b, 2))
     }
 
+    fun hexToBytes(h: String): ByteArray = ByteArray(h.length / 2) { h.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+
     /** FIT running cadence is strides/min (steps/2); the remainder goes to fractional_cadence (1/128 units). */
     fun fitCadence(stepsPerMin: Int): Pair<Int, Int> {
         val strides = stepsPerMin / 2

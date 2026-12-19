@@ -181,6 +181,10 @@ object FitBuilder {
                         dist.onRsc(ms, sp ?: 0.0, e.f.num("dist"))
                     }
                     "power" -> e.f.int("w")?.let { if (it >= 0) { pw = it; pwT = ms } }
+                    // Power is kept as the sensor's raw Cycling Power packet (0x2A63) in the log; decode it here.
+                    "raw" -> if (e.f.str("chr")?.startsWith("00002a63") == true) e.f.str("hex")?.let { h ->
+                        Parsers.power(Parsers.hexToBytes(h))?.let { if (it.watts >= 0) { pw = it.watts; pwT = ms } }
+                    }
                     "gps" -> { lat = e.f.num("lat"); lon = e.f.num("lon"); alt = e.f.num("alt"); gpsT = ms }
                     "lap" -> closeLap(ms, false)
                     "event" -> when (e.f.str("e")) {
