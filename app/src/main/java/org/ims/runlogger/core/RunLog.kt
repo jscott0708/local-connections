@@ -15,7 +15,7 @@ object LogLines {
 
     fun hr(t: Long, m: Long, bpm: Int, rr: List<Int>) = base(t, m, "hr", "bpm" to bpm, "rr" to rr)
     fun rsc(t: Long, m: Long, r: RscReading, dev: String = "stryd") = base(
-        t, m, "rsc", "dev" to dev, "spd" to r.speedMps, "cad" to r.cadenceSpm, "stride" to r.strideLengthM, "dist" to r.totalDistanceM, "run" to r.running
+        t, m, "rsc", "dev" to dev, "spd" to r.speedMps, "cad" to r.cadenceSpm / 2,   /* the log keeps the sensor's own number: strides (one foot) per minute */ "stride" to r.strideLengthM, "dist" to r.totalDistanceM, "run" to r.running
     )
     fun power(t: Long, m: Long, w: Int) = base(t, m, "power", "w" to w)
     fun raw(t: Long, m: Long, dev: String, chr: String, bytes: ByteArray) = base(t, m, "raw", "dev" to dev, "chr" to chr, "hex" to hex(bytes))

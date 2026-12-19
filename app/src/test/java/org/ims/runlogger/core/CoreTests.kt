@@ -29,7 +29,7 @@ class ParserTests {
 
     @Test fun rscBasic() {
         val r = Parsers.rsc(bytes(0x00, 0x80, 0x03, 172))!!   // 0x0380 = 896 /256 = 3.5 m/s
-        assertEquals(3.5, r.speedMps, 1e-9); assertEquals(172, r.cadenceSpm); assertNull(r.strideLengthM); assertNull(r.totalDistanceM); assertFalse(r.running)
+        assertEquals(3.5, r.speedMps, 1e-9); assertEquals(344, r.cadenceSpm); assertNull(r.strideLengthM); assertNull(r.totalDistanceM); assertFalse(r.running)
     }
     @Test fun rscAllFlagCombos() {
         for (flags in 0..7) {
@@ -64,7 +64,7 @@ class RealSensorPacketTests {
     }
     @Test fun strydRscFromRealLog() {
         val r = Parsers.rsc(h("07790064340000000000"))!!
-        assertEquals(0.47265625, r.speedMps, 1e-6); assertEquals(100, r.cadenceSpm); assertEquals(0.52, r.strideLengthM!!, 1e-9); assertEquals(0.0, r.totalDistanceM!!, 1e-9); assertTrue(r.running)
+        assertEquals(0.47265625, r.speedMps, 1e-6); assertEquals(200, r.cadenceSpm); assertEquals(0.52, r.strideLengthM!!, 1e-9); assertEquals(0.0, r.totalDistanceM!!, 1e-9); assertTrue(r.running)
         val d = Parsers.rsc(h("079300643d000a000000"))!!
         assertEquals(1.0, d.totalDistanceM!!, 1e-9)
         val idle = Parsers.rsc(h("03000000000000000000"))!!

@@ -6,7 +6,7 @@ data class HrReading(val bpm: Int, val rrMs: List<Int>, val contactSupported: Bo
 
 data class RscReading(
     val speedMps: Double,
-    val cadenceSpm: Int,            // steps per minute, as sent by the sensor
+    val cadenceSpm: Int,            // steps per minute (BANK: the sensor sends strides per minute, one foot; we double it)
     val strideLengthM: Double?,     // null if not present
     val totalDistanceM: Double?,    // null if not present
     val running: Boolean,
@@ -54,7 +54,7 @@ object Parsers {
         if (b.size < 4) return null
         val flags = u8(b, 0)
         val speed = u16(b, 1) / 256.0
-        val cad = u8(b, 3)
+        val cad = u8(b, 3) * 2          // sensor value is per foot (strides/min); steps/min = twice that
         var i = 4
         var stride: Double? = null
         var dist: Double? = null

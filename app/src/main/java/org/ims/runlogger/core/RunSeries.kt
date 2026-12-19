@@ -43,11 +43,11 @@ class RunSeries(
                 val s = pods.values.filter { it.spd != null && fresh(it.spdT) }.map { it.spd!! }
                 sp.add(if (s.isEmpty()) Double.NaN else s.average())
                 val c = pods.values.filter { it.cad != null && fresh(it.cadT) }.map { it.cad!! }
-                cad.add(if (c.isEmpty()) -1 else Math.round(c.average()).toInt())
+                cad.add(if (c.isEmpty()) -1 else Math.round(c.average() * 2).toInt())      // log is strides/min; show steps/min
                 val p = pods.values.filter { it.pw != null && fresh(it.pwT) }.map { it.pw!! }
                 pw.add(if (p.isEmpty()) -1 else Math.round(p.average()).toInt())
                 val l = pods["stryd"]; val r = pods["stryd2"]
-                cL.add(if (l?.cad != null && fresh(l.cadT)) l.cad!! else -1); cR.add(if (r?.cad != null && fresh(r.cadT)) r.cad!! else -1)
+                cL.add(if (l?.cad != null && fresh(l.cadT)) l.cad!! * 2 else -1); cR.add(if (r?.cad != null && fresh(r.cadT)) r.cad!! * 2 else -1)
                 pL.add(if (l?.pw != null && fresh(l.pwT)) l.pw!! else -1); pR.add(if (r?.pw != null && fresh(r.pwT)) r.pw!! else -1)
                 ds.add(dist.meters)
             }

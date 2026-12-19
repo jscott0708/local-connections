@@ -127,7 +127,7 @@ object FitBuilder {
                 val c = pods.values.filter { it.cad != null && fresh(it.cadT) }.map { it.cad!! }.let { if (it.isEmpty()) null else Math.round(it.average()).toInt() }
                 val s = pods.values.filter { it.spd != null && fresh(it.spdT) }.map { it.spd!! }.let { if (it.isEmpty()) null else it.average() }
                 val p = pods.values.filter { it.pw != null && fresh(it.pwT) }.map { it.pw!! }.let { if (it.isEmpty()) null else Math.round(it.average()).toInt() }
-                val fc = c?.let { Parsers.fitCadence(it) }
+                val fc = c?.let { it to 0 }          // log value is already strides/min, which is what FIT wants
                 val vals = ArrayList<Any?>()
                 vals.add(fitTs(secStart))
                 if (hasGps) {
