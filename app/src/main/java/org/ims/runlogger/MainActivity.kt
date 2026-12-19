@@ -114,8 +114,9 @@ class MainActivity : Activity() {
         val live = RecordingService.live
         text("IMS Run Logger", 26f, true)
         button("Start run", 40f, 150) { requestThen(neededForRun()) { startRun() } }
-        text("Heart: " + sensorLine(settings.h10Mac, live.h10, live.h10Battery), 20f)
-        text("Stryd: " + sensorLine(settings.strydMac, live.stryd, null), 20f)
+        text("Heart: " + sensorLine(settings.h10Mac, live.h10, live.h10Battery ?: settings.h10Battery.takeIf { it >= 0 }), 20f)
+        text("Stryd: " + sensorLine(settings.strydMac, live.stryd, live.strydBattery ?: settings.strydBattery.takeIf { it >= 0 }), 20f)
+        if (settings.batteryTime > 0) text("Battery as of " + SimpleDateFormat("MMM d HH:mm", Locale.US).format(Date(settings.batteryTime)) + " (updates when a run starts)", 13f)
         val unsynced = unsyncedCount()
         text("Runs waiting to sync: $unsynced", 18f)
         text("Last sync: " + (if (settings.lastSync > 0) SimpleDateFormat("MMM d HH:mm", Locale.US).format(Date(settings.lastSync)) else "never") + (settings.lastSyncMessage.takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: ""), 16f)
@@ -132,7 +133,7 @@ class MainActivity : Activity() {
     private var updateMsg: String? = null
 
     private fun sensorLine(mac: String?, state: String, batt: Int?): String =
-        if (mac == null) "not set up (Settings)" else state.let { if (it == "not set up") "ready" else it } + (batt?.let { " $it%" } ?: "")
+        if (mac == null) "not set up (Settings)" else state.let { if (it == "not set up") "ready" else it } + (batt?.let { "   battery $it%" + (if (it <= 20) "  LOW" else "") } ?: "")
 
     private fun unsyncedCount(): Int {
         val dir = Storage.runsDir(this); val st = SyncState(File(dir, "sync-state.json"))
@@ -149,13 +150,16 @@ class MainActivity : Activity() {
         big("PACE /" + settings.units.label, Fmt.pace(l.speedMps, settings.units))
         big("POWER W", l.power?.toString() ?: "--")
         text("Distance ${Fmt.distance(l.distM, settings.units)} ${settings.units.label}    Cadence ${l.cadence ?: "--"}", 22f)
-        text("Heart: ${l.h10}   Stryd: ${l.stryd}", 16f)
+        text("Heart: ${l.h10}  ${battText(l.h10Battery)}", 18f)
+        text("Stryd: ${l.stryd}  ${battText(l.strydBattery)}", 18f)
         if (l.smsStatus.isNotEmpty()) text(l.smsStatus, 18f)
         button("Lap", 24f, 64) { RecordingService.lap(this) }
         // Stop needs a long press so it can't happen by accident.
         val stop = button("Hold to STOP", 24f, 72) { toast("Keep holding to stop") }
         stop.setOnLongClickListener { RecordingService.stop(this); true }
     }
+
+    private fun battText(p: Int?): String = if (p == null) "battery --" else "battery $p%" + (if (p <= 20) "  LOW" else "")
 
     private fun neededForRun(): List<String> {
         val p = ArrayList<String>()

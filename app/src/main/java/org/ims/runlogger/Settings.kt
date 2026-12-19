@@ -43,6 +43,10 @@ class Settings(ctx: Context) {
         }
         set(v) = p.edit().putString("smsFields", v.joinToString(",") { it.name }).apply()
     /** Race mode: no syncing while the phone is out, texting only. The radios themselves are switched in the phone's own settings. */
+    /** Last battery readings (percent, -1 = never seen), kept so the home screen can show them between runs. */
+    var h10Battery: Int get() = p.getInt("h10Battery", -1); set(v) = p.edit().putInt("h10Battery", v).apply()
+    var strydBattery: Int get() = p.getInt("strydBattery", -1); set(v) = p.edit().putInt("strydBattery", v).apply()
+    var batteryTime: Long get() = p.getLong("batteryTime", 0L); set(v) = p.edit().putLong("batteryTime", v).apply()
     var autoUpdate: Boolean get() = p.getBoolean("autoUpdate", true); set(v) = p.edit().putBoolean("autoUpdate", v).apply()
     var raceMode: Boolean get() = p.getBoolean("raceMode", false); set(v) = p.edit().putBoolean("raceMode", v).apply()
 }

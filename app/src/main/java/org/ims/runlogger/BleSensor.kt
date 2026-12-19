@@ -75,7 +75,7 @@ class BleSensor(private val ctx: Context, private val role: String, private val 
     private var setupDone = false
     private val opTimeout = Runnable { l.onLog(role, "gatt op timed out, moving on"); next() }
     private var batteryChr: BluetoothGattCharacteristic? = null
-    private val batteryTick = object : Runnable { override fun run() { batteryChr?.let { enqueue { gatt?.readCharacteristic(it) } }; if (!stopped) main.postDelayed(this, 10 * 60_000L) } }
+    private val batteryTick = object : Runnable { override fun run() { batteryChr?.let { enqueue { gatt?.readCharacteristic(it) } }; if (!stopped) main.postDelayed(this, 2 * 60_000L) } }
 
     fun start() { stopped = false; connect() }
 
@@ -193,7 +193,7 @@ class BleSensor(private val ctx: Context, private val role: String, private val 
                     if (svc.uuid == DIS_SVC && DIS_CHRS.containsKey(c.uuid) && c.properties and BluetoothGattCharacteristic.PROPERTY_READ != 0) enqueue { g.readCharacteristic(c) }
                 }
                 if (ops.isEmpty() && !busy) next()
-                main.removeCallbacks(batteryTick); main.postDelayed(batteryTick, 10 * 60_000L)
+                main.removeCallbacks(batteryTick); main.postDelayed(batteryTick, 2 * 60_000L)
             }
         }
 
@@ -228,6 +228,7 @@ class BleSensor(private val ctx: Context, private val role: String, private val 
         private fun handleNotify(id: UUID, v: ByteArray) {
             // Every packet goes to the raw log; the well-known ones are also decoded.
             l.onRaw(role, id, v)
+            if (id == BAT_CHR && v.isNotEmpty()) l.onBattery(role, v[0].toInt() and 0xFF)   // the Stryd sends battery as a stream
             // Extra raw characteristics are only subscribed on the Stryd, and only after real speed/power data has arrived.
             // On the H10 they stop the heart-rate stream (seen in the logs), so the H10 never gets them.
             if (role == "stryd" && !extrasStarted && !safeMode && (id == RSC_CHR || id == CP_CHR)) main.post { if (!extrasStarted) startExtras() }

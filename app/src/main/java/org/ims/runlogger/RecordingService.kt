@@ -29,7 +29,7 @@ import java.util.UUID
 data class Live(
     val recording: Boolean = false, val paused: Boolean = false, val timerMs: Long = 0, val distM: Double = 0.0,
     val hr: Int? = null, val speedMps: Double? = null, val power: Int? = null, val cadence: Int? = null,
-    val h10: String = "not set up", val h10Connected: Boolean = false, val h10Battery: Int? = null,
+    val h10: String = "not set up", val h10Connected: Boolean = false, val h10Battery: Int? = null, val strydBattery: Int? = null,
     val stryd: String = "not set up", val strydConnected: Boolean = false,
     val smsStatus: String = "", val message: String = "",
 )
@@ -210,7 +210,7 @@ class RecordingService : Service(), SensorListener {
         live = synchronized(lock) {
             Live(recording = isRecording, paused = paused, timerMs = if (isRecording) timerMs(m) else 0, distM = splitDist.coerceAtLeast(dist.meters),
                 hr = hr, speedMps = speed, power = power, cadence = cadence,
-                h10 = h10State, h10Connected = h10Up, h10Battery = h10Batt, stryd = strydState, strydConnected = strydUp,
+                h10 = h10State, h10Connected = h10Up, h10Battery = h10Batt, strydBattery = strydBatt, stryd = strydState, strydConnected = strydUp,
                 smsStatus = smsStatus, message = message)
         }
     }
@@ -238,8 +238,10 @@ class RecordingService : Service(), SensorListener {
         synchronized(lock) { log { t, m -> LogLines.raw(t, m, role, chr.toString(), value) } }
     }
     override fun onBattery(role: String, pct: Int) = synchronized(lock) {
-        if (role == "h10") h10Batt = pct else strydBatt = pct
-        log { t, m -> LogLines.battery(t, m, role, pct) }
+        val changed = if (role == "h10") h10Batt != pct else strydBatt != pct
+        if (role == "h10") { h10Batt = pct; settings.h10Battery = pct } else { strydBatt = pct; settings.strydBattery = pct }
+        settings.batteryTime = System.currentTimeMillis()
+        if (changed) log { t, m -> LogLines.battery(t, m, role, pct) }
     }
     override fun onState(role: String, text: String, connected: Boolean) = synchronized(lock) {
         if (role == "h10") { h10State = text; h10Up = connected } else { strydState = text; strydUp = connected }
