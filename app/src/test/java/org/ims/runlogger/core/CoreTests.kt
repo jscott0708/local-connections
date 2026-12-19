@@ -94,6 +94,41 @@ class RealSensorPacketTests {
     }
 }
 
+class TwoStrydTests {
+    @Test fun followsOnePodAndFailsOverWithoutLosingDistance() {
+        val d = DualDistance()
+        for (s in 0..100) { d.onRsc("stryd", s * 1000L, 3.0, s * 3.0); d.onRsc("stryd2", s * 1000L, 3.0, s * 3.0 + 2.0) }
+        assertEquals(300.0, d.meters, 1e-9)               // only the first pod counts while it is alive
+        for (s in 101..140) d.onRsc("stryd2", s * 1000L, 3.0, s * 3.0 + 2.0)   // first pod went quiet at 100 s
+        assertEquals(300.0 + 40 * 3.0, d.meters, 1e-9)    // the 40 s the second pod covered are all counted
+        d.onRsc("stryd2", 141_000L, 3.0, 141 * 3.0 + 2.0)
+        assertEquals(300.0 + 41 * 3.0, d.meters, 1e-9)
+    }
+    @Test fun secondPodOnlyWorks() {
+        val d = DualDistance(); for (s in 0..10) d.onRsc("stryd2", s * 1000L, 3.0, s * 3.0)
+        assertEquals(30.0, d.meters, 1e-9)
+    }
+    @Test fun fitAveragesTwoPodsAndSurvivesOneMissing() {
+        val d = tmpDir(); val log = File(d, "a.raw.jsonl"); val w = JsonlWriter(log); val T = FakeRun.T0
+        w.write(LogLines.event(T, 0, "start"))
+        for (s in 1..60) {
+            w.write(LogLines.rsc(T + s * 1000L, s * 1000L, RscReading(3.0, 170, 1.0, s * 3.0, true), "stryd"))
+            if (s <= 30) w.write(LogLines.rsc(T + s * 1000L, s * 1000L, RscReading(3.2, 174, 1.0, s * 3.2, true), "stryd2"))
+            w.write(LogLines.raw(T + s * 1000L, s * 1000L, "stryd", "00002a63-0000-1000-8000-00805f9b34fb", Parsers.hexToBytes("20002800" .plus("0000"))))   // 40 W
+            if (s <= 30) w.write(LogLines.raw(T + s * 1000L, s * 1000L, "stryd2", "00002a63-0000-1000-8000-00805f9b34fb", Parsers.hexToBytes("20002e000000")))   // 46 W
+        }
+        w.close()
+        val r = FitBuilder.build(log, File(d, "a.fit"))
+        val recs = FitDecoder.decode(File(d, "a.fit")).filter { it.global == 20 }
+        assertEquals(43L, recs[10].fields[7])                         // both pods: (40+46)/2
+        assertEquals(40L, recs[50].fields[7])                         // only the first pod left
+        assertEquals(0x80L or 53L, recs[10].fields[30])                // right share 46/86 = 53%
+        assertEquals(0xFFL, recs[50].fields[30])                      // no balance with one pod
+        assertEquals(86L, recs[10].fields[4])                         // cadence (170+174)/2 = 172 steps = 86 strides
+        assertEquals(180.0, r.distanceM, 0.01)
+    }
+}
+
 class DistanceTests {
     @Test fun continuousAcrossReconnect() {
         val d = DistanceTracker()

@@ -40,7 +40,7 @@ import java.util.zip.ZipOutputStream
  * TODO-VERIFY: all of this on the real Kompakt screen.
  */
 class MainActivity : Activity() {
-    private enum class Screen { HOME, RUNNING, RUNS, SETTINGS, SCAN_H10, SCAN_STRYD, HELP }
+    private enum class Screen { HOME, RUNNING, RUNS, SETTINGS, SCAN_H10, SCAN_STRYD, SCAN_STRYD2, HELP }
 
     private lateinit var settings: Settings
     private lateinit var root: LinearLayout
@@ -85,7 +85,7 @@ class MainActivity : Activity() {
         root.removeAllViews()
         when (screen) {
             Screen.HOME -> home(); Screen.RUNNING -> running(); Screen.RUNS -> runs(); Screen.SETTINGS -> settingsScreen()
-            Screen.SCAN_H10 -> scan("h10"); Screen.SCAN_STRYD -> scan("stryd"); Screen.HELP -> help()
+            Screen.SCAN_H10 -> scan("h10"); Screen.SCAN_STRYD -> scan("stryd"); Screen.SCAN_STRYD2 -> scan("stryd2"); Screen.HELP -> help()
         }
     }
 
@@ -115,7 +115,8 @@ class MainActivity : Activity() {
         text("IMS Run Logger", 26f, true)
         button("Start run", 40f, 150) { requestThen(neededForRun()) { startRun() } }
         text("Heart: " + sensorLine(settings.h10Mac, live.h10, live.h10Battery ?: settings.h10Battery.takeIf { it >= 0 }), 20f)
-        text("Stryd: " + sensorLine(settings.strydMac, live.stryd, live.strydBattery ?: settings.strydBattery.takeIf { it >= 0 }), 20f)
+        text((if (settings.stryd2Mac != null) "Stryd L: " else "Stryd: ") + sensorLine(settings.strydMac, live.stryd, live.strydBattery ?: settings.strydBattery.takeIf { it >= 0 }), 20f)
+        if (settings.stryd2Mac != null) text("Stryd R: " + sensorLine(settings.stryd2Mac, live.stryd2, live.stryd2Battery ?: settings.stryd2Battery.takeIf { it >= 0 }), 20f)
         if (settings.batteryTime > 0) text("Battery as of " + SimpleDateFormat("MMM d HH:mm", Locale.US).format(Date(settings.batteryTime)) + " (updates when a run starts)", 13f)
         val unsynced = unsyncedCount()
         text("Runs waiting to sync: $unsynced", 18f)
@@ -151,7 +152,13 @@ class MainActivity : Activity() {
         big("POWER W", l.power?.toString() ?: "--")
         text("Distance ${Fmt.distance(l.distM, settings.units)} ${settings.units.label}    Cadence ${l.cadence ?: "--"}", 22f)
         text("Heart: ${l.h10}  ${battText(l.h10Battery)}", 18f)
-        text("Stryd: ${l.stryd}  ${battText(l.strydBattery)}", 18f)
+        text((if (settings.stryd2Mac != null) "Stryd L: " else "Stryd: ") + "${l.stryd}  ${battText(l.strydBattery)}", 18f)
+        if (settings.stryd2Mac != null) {
+            text("Stryd R: ${l.stryd2}  ${battText(l.stryd2Battery)}", 18f)
+            val a = l.powerL; val b = l.powerR
+            text("Power  L ${a ?: "--"}   R ${b ?: "--"}" + (if (a != null && b != null && a + b > 0) "   balance L ${100 - Math.round(b * 100.0 / (a + b))}% / R ${Math.round(b * 100.0 / (a + b))}%" else ""), 20f)
+            text("Cadence  L ${l.cadL ?: "--"}   R ${l.cadR ?: "--"}", 20f)
+        }
         if (l.smsStatus.isNotEmpty()) text(l.smsStatus, 18f)
         button("Lap", 24f, 64) { RecordingService.lap(this) }
         // Stop needs a long press so it can't happen by accident.
@@ -226,8 +233,11 @@ class MainActivity : Activity() {
         text("Settings", 26f, true)
         text("Heart strap: " + (settings.h10Name ?: settings.h10Mac ?: "not chosen"), 18f)
         button("Pick Polar H10", 20f, 56) { requestThen(listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)) { show(Screen.SCAN_H10) } }
-        text("Stryd: " + (settings.strydName ?: settings.strydMac ?: "not chosen"), 18f)
-        button("Pick Stryd", 20f, 56) { requestThen(listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)) { show(Screen.SCAN_STRYD) } }
+        text("Stryd (left foot, or the only one): " + (settings.strydName ?: settings.strydMac ?: "not chosen"), 18f)
+        button("Pick Stryd (left)", 20f, 56) { requestThen(listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)) { show(Screen.SCAN_STRYD) } }
+        text("Second Stryd (right foot, optional): " + (settings.stryd2Name ?: settings.stryd2Mac ?: "none"), 18f)
+        button("Pick second Stryd (right)", 20f, 56) { requestThen(listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)) { show(Screen.SCAN_STRYD2) } }
+        if (settings.stryd2Mac != null) button("Remove second Stryd", 18f, 52) { settings.stryd2Mac = null; settings.stryd2Name = null; show(Screen.SETTINGS) }
 
         var units = settings.units; var gps = settings.gps; var auto = settings.autoPause; var byDist = settings.splitByDistance
         var sms = settings.smsOn; var race = settings.raceMode; var autoUp = settings.autoUpdate
@@ -310,7 +320,7 @@ class MainActivity : Activity() {
 
     @SuppressLint("MissingPermission")
     private fun scan(role: String) {
-        text(if (role == "h10") "Pick your Polar H10" else "Pick your Stryd", 26f, true)
+        text(when (role) { "h10" -> "Pick your Polar H10"; "stryd2" -> "Pick your RIGHT-foot Stryd"; else -> "Pick your Stryd (left foot)" }, 26f, true)
         text(if (role == "h10") "Put the strap on with wet electrodes. It only sends when worn." else "Walk a few steps with the Stryd on your shoe, and make sure your watch is not connected to it over Bluetooth.", 18f)
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }.also { root.addView(it) }
         val seen = HashSet<String>()
@@ -323,13 +333,14 @@ class MainActivity : Activity() {
                 val addr = r.device.address
                 val name = r.scanRecord?.deviceName ?: r.device.name ?: return
                 if (!seen.add(addr)) return
+                if ((role == "stryd" && addr == settings.stryd2Mac) || (role == "stryd2" && addr == settings.strydMac)) return    // already chosen for the other foot
                 if (role == "h10" && !name.contains("H10", true) && !name.contains("Polar", true) && r.scanRecord?.serviceUuids?.contains(ParcelUuid(BleSensor.HR_SVC)) != true) return
                 ui.post {
                     list.addView(Button(this@MainActivity).apply {
                         text = "$name\n$addr"; textSize = 20f; isAllCaps = false; setTextColor(Color.BLACK)
                         background = GradientDrawable().apply { setColor(Color.WHITE); setStroke(dp(2), Color.BLACK) }
                         setOnClickListener {
-                            if (role == "h10") { settings.h10Mac = addr; settings.h10Name = name } else { settings.strydMac = addr; settings.strydName = name }
+                            when (role) { "h10" -> { settings.h10Mac = addr; settings.h10Name = name }; "stryd2" -> { settings.stryd2Mac = addr; settings.stryd2Name = name }; else -> { settings.strydMac = addr; settings.strydName = name } }
                             stopScan(); toast("Saved $name"); show(Screen.SETTINGS)
                         }
                     }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(80)).apply { topMargin = dp(6) })

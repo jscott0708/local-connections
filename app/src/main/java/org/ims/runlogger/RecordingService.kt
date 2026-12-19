@@ -30,6 +30,7 @@ data class Live(
     val recording: Boolean = false, val paused: Boolean = false, val timerMs: Long = 0, val distM: Double = 0.0,
     val hr: Int? = null, val speedMps: Double? = null, val power: Int? = null, val cadence: Int? = null,
     val h10: String = "not set up", val h10Connected: Boolean = false, val h10Battery: Int? = null, val strydBattery: Int? = null,
+    val stryd2: String = "not set up", val stryd2Battery: Int? = null, val powerL: Int? = null, val powerR: Int? = null, val cadL: Int? = null, val cadR: Int? = null,
     val stryd: String = "not set up", val strydConnected: Boolean = false,
     val smsStatus: String = "", val message: String = "",
 )
@@ -60,20 +61,29 @@ class RecordingService : Service(), SensorListener {
     private var wake: PowerManager.WakeLock? = null
     private var h10: BleSensor? = null
     private var stryd: BleSensor? = null
+    private var stryd2: BleSensor? = null
     private var loc: LocationListener? = null
 
     // run state (guarded by lock)
-    private val dist = DistanceTracker()
+    private val dist = DualDistance()
     private var startM = 0L
     private var pausedTotal = 0L; private var pausedSince = 0L; private var paused = false
     private var hr: Int? = null; private var hrAt = 0L
-    private var speed: Double? = null; private var speedAt = 0L; private var cadence: Int? = null
-    private var power: Int? = null; private var powerAt = 0L
+    private class Pod { var speed: Double? = null; var speedAt = 0L; var cad: Int? = null; var power: Int? = null; var powerAt = 0L }
+    private val pods = hashMapOf("stryd" to Pod(), "stryd2" to Pod())     // "stryd" = left foot, "stryd2" = right foot
+    private var speedAt = 0L
+    private fun fresh(t: Long) = mono() - t <= 5000
+    /** With two pods running, the live numbers are the average of the pods that are talking. */
+    private val speed: Double? get() = pods.values.filter { it.speed != null && fresh(it.speedAt) }.map { it.speed!! }.let { if (it.isEmpty()) null else it.average() }
+    private val cadence: Int? get() = pods.values.filter { it.cad != null && fresh(it.speedAt) }.map { it.cad!! }.let { if (it.isEmpty()) null else Math.round(it.average()).toInt() }
+    private val power: Int? get() = pods.values.filter { it.power != null && fresh(it.powerAt) }.map { it.power!! }.let { if (it.isEmpty()) null else Math.round(it.average()).toInt() }
+    private fun podPower(k: String): Int? = pods[k]!!.let { if (it.power != null && fresh(it.powerAt)) it.power else null }
+    private fun podCad(k: String): Int? = pods[k]!!.let { if (it.cad != null && fresh(it.speedAt)) it.cad else null }
     private var stillSince = 0L
     private var gpsDist = 0.0; private var lastLoc: Location? = null; private var gpsOffset = 0.0; private var splitDist = 0.0
     private var lat: Double? = null; private var lon: Double? = null
-    private var h10Batt: Int? = null; private var strydBatt: Int? = null
-    private var h10State = "not set up"; private var h10Up = false; private var strydState = "not set up"; private var strydUp = false
+    private var h10Batt: Int? = null; private var strydBatt: Int? = null; private var stryd2Batt: Int? = null
+    private var h10State = "not set up"; private var h10Up = false; private var strydState = "not set up"; private var strydUp = false; private var stryd2State = "not set up"; private var stryd2Up = false
     private var tick = 0
     private var splitter: SplitDetector? = null
     private val smsQueue = SmsQueue(); private var smsBusy = false; private var smsStatus = ""
@@ -122,6 +132,7 @@ class RecordingService : Service(), SensorListener {
 
         settings.h10Mac?.let { h10 = BleSensor(this, "h10", it, this).also { s -> h10State = "searching…"; s.start() } }
         settings.strydMac?.let { stryd = BleSensor(this, "stryd", it, this).also { s -> strydState = "searching…"; s.start() } }
+        settings.stryd2Mac?.let { stryd2 = BleSensor(this, "stryd2", it, this).also { s -> stryd2State = "searching…"; s.start() } }
         if (gpsOn) startGps()
         main.postDelayed(ticker, 1000)
     }
@@ -130,7 +141,7 @@ class RecordingService : Service(), SensorListener {
         if (!isRecording) { stopSelf(); return }
         isRecording = false
         main.removeCallbacks(ticker)
-        h10?.stop(); stryd?.stop(); h10 = null; stryd = null
+        h10?.stop(); stryd?.stop(); stryd2?.stop(); h10 = null; stryd = null; stryd2 = null
         stopGps()
         val name = rawName
         synchronized(lock) { log { t, m -> LogLines.event(t, m, "stop") } }
@@ -174,8 +185,6 @@ class RecordingService : Service(), SensorListener {
         synchronized(lock) {
             tick++
             if (hr != null && m - hrAt > 5000) hr = null
-            if (speed != null && m - speedAt > 5000) speed = null
-            if (power != null && m - powerAt > 5000) power = null
             val timer = timerMs(m)
             if (settings.autoPause) {
                 val still = (speed ?: 0.0) < 0.3
@@ -211,6 +220,7 @@ class RecordingService : Service(), SensorListener {
             Live(recording = isRecording, paused = paused, timerMs = if (isRecording) timerMs(m) else 0, distM = splitDist.coerceAtLeast(dist.meters),
                 hr = hr, speedMps = speed, power = power, cadence = cadence,
                 h10 = h10State, h10Connected = h10Up, h10Battery = h10Batt, strydBattery = strydBatt, stryd = strydState, strydConnected = strydUp,
+                stryd2 = stryd2State, stryd2Battery = stryd2Batt, powerL = podPower("stryd"), powerR = podPower("stryd2"), cadL = podCad("stryd"), cadR = podCad("stryd2"),
                 smsStatus = smsStatus, message = message)
         }
     }
@@ -222,29 +232,30 @@ class RecordingService : Service(), SensorListener {
     }
 
     // ------------------------------------------------------------------ sensor callbacks (any thread)
-    override fun onHr(r: HrReading) = synchronized(lock) {
+    override fun onHr(role: String, r: HrReading) = synchronized(lock) {
         if (r.bpm in 1..254) { hr = r.bpm; hrAt = mono() }
         log { t, m -> LogLines.hr(t, m, r.bpm, r.rrMs) }
     }
-    override fun onRsc(r: RscReading) = synchronized(lock) {
-        speed = r.speedMps; speedAt = mono(); cadence = r.cadenceSpm
-        dist.onRsc(System.currentTimeMillis(), r.speedMps, r.totalDistanceM)
-        log { t, m -> LogLines.rsc(t, m, r) }
+    override fun onRsc(role: String, r: RscReading) = synchronized(lock) {
+        val pd = pods[role] ?: pods["stryd"]!!
+        pd.speed = r.speedMps; pd.speedAt = mono(); pd.cad = r.cadenceSpm; speedAt = pd.speedAt
+        dist.onRsc(role, System.currentTimeMillis(), r.speedMps, r.totalDistanceM)
+        log { t, m -> LogLines.rsc(t, m, r, role) }
     }
-    override fun onPower(r: PowerReading) {
-        synchronized(lock) { if (r.watts >= 0) { power = r.watts; powerAt = mono() } }
+    override fun onPower(role: String, r: PowerReading) {
+        synchronized(lock) { if (r.watts >= 0) { val pd = pods[role] ?: pods["stryd"]!!; pd.power = r.watts; pd.powerAt = mono() } }
     }
     override fun onRaw(role: String, chr: UUID, value: ByteArray) {
         synchronized(lock) { log { t, m -> LogLines.raw(t, m, role, chr.toString(), value) } }
     }
     override fun onBattery(role: String, pct: Int) = synchronized(lock) {
-        val changed = if (role == "h10") h10Batt != pct else strydBatt != pct
-        if (role == "h10") { h10Batt = pct; settings.h10Battery = pct } else { strydBatt = pct; settings.strydBattery = pct }
+        val changed = when (role) { "h10" -> h10Batt != pct; "stryd2" -> stryd2Batt != pct; else -> strydBatt != pct }
+        when (role) { "h10" -> { h10Batt = pct; settings.h10Battery = pct }; "stryd2" -> { stryd2Batt = pct; settings.stryd2Battery = pct }; else -> { strydBatt = pct; settings.strydBattery = pct } }
         settings.batteryTime = System.currentTimeMillis()
         if (changed) log { t, m -> LogLines.battery(t, m, role, pct) }
     }
     override fun onState(role: String, text: String, connected: Boolean) = synchronized(lock) {
-        if (role == "h10") { h10State = text; h10Up = connected } else { strydState = text; strydUp = connected }
+        when (role) { "h10" -> { h10State = text; h10Up = connected }; "stryd2" -> { stryd2State = text; stryd2Up = connected }; else -> { strydState = text; strydUp = connected } }
         log { t, m -> LogLines.event(t, m, "sensor", "role" to role, "text" to text, "up" to connected) }
     }
     override fun onDeviceInfo(role: String, manufacturer: String?, model: String?, firmware: String?, serial: String?) = synchronized(lock) {

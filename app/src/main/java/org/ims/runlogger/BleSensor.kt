@@ -15,9 +15,9 @@ import java.util.UUID
 fun u16(n: Int): UUID = UUID.fromString(String.format("0000%04x-0000-1000-8000-00805f9b34fb", n))
 
 interface SensorListener {
-    fun onHr(r: HrReading) {}
-    fun onRsc(r: RscReading) {}
-    fun onPower(r: PowerReading) {}
+    fun onHr(role: String, r: HrReading) {}
+    fun onRsc(role: String, r: RscReading) {}
+    fun onPower(role: String, r: PowerReading) {}
     fun onRaw(role: String, chr: UUID, value: ByteArray)
     fun onBattery(role: String, pct: Int)
     fun onState(role: String, text: String, connected: Boolean)
@@ -109,7 +109,7 @@ class BleSensor(private val ctx: Context, private val role: String, private val 
         attempt++
         failedInARow++
         l.onLog(role, "reconnect in ${delay / 1000}s (attempt $attempt)")
-        if (role == "stryd" && failedInARow >= 3) l.onState(role, "busy: is another device connected?", false)
+        if (role.startsWith("stryd") && failedInARow >= 3) l.onState(role, "busy: is another device connected?", false)
         else l.onState(role, "searching…", false)
         main.postDelayed({ connect() }, delay)
     }
@@ -231,11 +231,11 @@ class BleSensor(private val ctx: Context, private val role: String, private val 
             if (id == BAT_CHR && v.isNotEmpty()) l.onBattery(role, v[0].toInt() and 0xFF)   // the Stryd sends battery as a stream
             // Extra raw characteristics are only subscribed on the Stryd, and only after real speed/power data has arrived.
             // On the H10 they stop the heart-rate stream (seen in the logs), so the H10 never gets them.
-            if (role == "stryd" && !extrasStarted && !safeMode && (id == RSC_CHR || id == CP_CHR)) main.post { if (!extrasStarted) startExtras() }
+            if (role.startsWith("stryd") && !extrasStarted && !safeMode && (id == RSC_CHR || id == CP_CHR)) main.post { if (!extrasStarted) startExtras() }
             when (id) {
-                HR_CHR -> Parsers.heartRate(v)?.let { l.onHr(it) }
-                RSC_CHR -> Parsers.rsc(v)?.let { l.onRsc(it) }
-                CP_CHR -> Parsers.power(v)?.let { l.onPower(it) }
+                HR_CHR -> Parsers.heartRate(v)?.let { l.onHr(role, it) }
+                RSC_CHR -> Parsers.rsc(v)?.let { l.onRsc(role, it) }
+                CP_CHR -> Parsers.power(v)?.let { l.onPower(role, it) }
             }
         }
     }

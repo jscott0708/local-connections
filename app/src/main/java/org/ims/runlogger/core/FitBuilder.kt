@@ -55,7 +55,7 @@ object FitBuilder {
             val rec = ArrayList<Fd>().apply {
                 add(Fd(253, FitBase.UINT32))
                 if (hasGps) { add(Fd(0, FitBase.SINT32)); add(Fd(1, FitBase.SINT32)); add(Fd(78, FitBase.UINT32)) }
-                add(Fd(3, FitBase.UINT8)); add(Fd(4, FitBase.UINT8)); add(Fd(5, FitBase.UINT32)); add(Fd(7, FitBase.UINT16)); add(Fd(53, FitBase.UINT8)); add(Fd(73, FitBase.UINT32))
+                add(Fd(3, FitBase.UINT8)); add(Fd(4, FitBase.UINT8)); add(Fd(5, FitBase.UINT32)); add(Fd(7, FitBase.UINT16)); add(Fd(53, FitBase.UINT8)); add(Fd(73, FitBase.UINT32)); add(Fd(30, FitBase.UINT8))
             }
             w.define(3, MSG_RECORD, rec)
             w.define(4, MSG_HRV, listOf(Fd(0, FitBase.UINT16, 10)))
@@ -88,10 +88,12 @@ object FitBuilder {
             w.data(2, fitTs(startMs), 0L, 0L, 0L)    // timer start
 
             // ---- pass 2: stream events
-            val dist = DistanceTracker()
+            val dist = DualDistance()
             var hr: Int? = null; var hrT = 0L
-            var cad: Int? = null; var cadT = 0L; var spd: Double? = null; var spdT = 0L
-            var pw: Int? = null; var pwT = 0L
+            // One or two Stryd pods ("stryd", "stryd2"): the record uses the average of the pods that are talking.
+            class Pod { var cad: Int? = null; var cadT = 0L; var spd: Double? = null; var spdT = 0L; var pw: Int? = null; var pwT = 0L }
+            val pods = HashMap<String, Pod>()
+            fun pod(role: String?) = pods.getOrPut(if (role == "stryd2") "stryd2" else "stryd") { Pod() }
             var lat: Double? = null; var lon: Double? = null; var alt: Double? = null; var gpsT = 0L
             val pendingRr = ArrayList<Int>()
             var curSec = 0L           // second index currently being collected
@@ -122,9 +124,9 @@ object FitBuilder {
                 val secStart = startMs + sec * 1000; val secEnd = secStart + 1000
                 fun fresh(t: Long) = secEnd - t <= STALE_MS
                 val h = if (hr != null && fresh(hrT)) hr else null
-                val c = if (cad != null && fresh(cadT)) cad else null
-                val s = if (spd != null && fresh(spdT)) spd else null
-                val p = if (pw != null && fresh(pwT)) pw else null
+                val c = pods.values.filter { it.cad != null && fresh(it.cadT) }.map { it.cad!! }.let { if (it.isEmpty()) null else Math.round(it.average()).toInt() }
+                val s = pods.values.filter { it.spd != null && fresh(it.spdT) }.map { it.spd!! }.let { if (it.isEmpty()) null else it.average() }
+                val p = pods.values.filter { it.pw != null && fresh(it.pwT) }.map { it.pw!! }.let { if (it.isEmpty()) null else Math.round(it.average()).toInt() }
                 val fc = c?.let { Parsers.fitCadence(it) }
                 val vals = ArrayList<Any?>()
                 vals.add(fitTs(secStart))
@@ -136,6 +138,9 @@ object FitBuilder {
                 }
                 vals.add(h?.toLong()); vals.add(fc?.first?.toLong()); vals.add(Math.round(dist.meters * 100)); vals.add(p?.toLong())
                 vals.add(fc?.second?.toLong()); vals.add(s?.let { Math.round(it * 1000) })
+                // Left/right balance from the two pods' power (FIT: bit 7 set = value is the RIGHT share, in percent).
+                val pl = pods["stryd"]?.takeIf { it.pw != null && fresh(it.pwT) }?.pw; val pr = pods["stryd2"]?.takeIf { it.pw != null && fresh(it.pwT) }?.pw
+                vals.add(if (pl != null && pr != null && pl + pr > 0) (0x80 or Math.round(pr * 100.0 / (pl + pr)).toInt()).toLong() else null)
                 w.data(3, *vals.toTypedArray())
                 records++
                 // HRV: every RR since the previous record, in order, up to 5 per message
@@ -176,14 +181,15 @@ object FitBuilder {
                         (e.f["rr"] as? List<*>)?.forEach { v -> (v as? Number)?.let { pendingRr.add(it.toInt()) } }
                     }
                     "rsc" -> {
-                        val sp = e.f.num("spd"); if (sp != null) { spd = sp; spdT = ms }
-                        e.f.int("cad")?.let { cad = it; cadT = ms }
-                        dist.onRsc(ms, sp ?: 0.0, e.f.num("dist"))
+                        val role = e.f.str("dev"); val pd = pod(role)
+                        val sp = e.f.num("spd"); if (sp != null) { pd.spd = sp; pd.spdT = ms }
+                        e.f.int("cad")?.let { pd.cad = it; pd.cadT = ms }
+                        dist.onRsc(if (role == "stryd2") "stryd2" else "stryd", ms, sp ?: 0.0, e.f.num("dist"))
                     }
-                    "power" -> e.f.int("w")?.let { if (it >= 0) { pw = it; pwT = ms } }
+                    "power" -> e.f.int("w")?.let { if (it >= 0) { val pd = pod(e.f.str("dev")); pd.pw = it; pd.pwT = ms } }
                     // Power is kept as the sensor's raw Cycling Power packet (0x2A63) in the log; decode it here.
                     "raw" -> if (e.f.str("chr")?.startsWith("00002a63") == true) e.f.str("hex")?.let { h ->
-                        Parsers.power(Parsers.hexToBytes(h))?.let { if (it.watts >= 0) { pw = it.watts; pwT = ms } }
+                        Parsers.power(Parsers.hexToBytes(h))?.let { if (it.watts >= 0) { val pd = pod(e.f.str("dev")); pd.pw = it.watts; pd.pwT = ms } }
                     }
                     "gps" -> { lat = e.f.num("lat"); lon = e.f.num("lon"); alt = e.f.num("alt"); gpsT = ms }
                     "lap" -> closeLap(ms, false)

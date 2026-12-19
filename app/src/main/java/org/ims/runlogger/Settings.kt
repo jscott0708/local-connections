@@ -14,6 +14,11 @@ class Settings(ctx: Context) {
     var strydMac: String? get() = p.getString("strydMac", null); set(v) = p.edit().putString("strydMac", v).apply()
     var strydName: String? get() = p.getString("strydName", null); set(v) = p.edit().putString("strydName", v).apply()
 
+    /** Second Stryd (optional): the first is the LEFT foot, this one the RIGHT foot. */
+    var stryd2Mac: String? get() = p.getString("stryd2Mac", null); set(v) = p.edit().putString("stryd2Mac", v).apply()
+    var stryd2Name: String? get() = p.getString("stryd2Name", null); set(v) = p.edit().putString("stryd2Name", v).apply()
+    var stryd2Battery: Int get() = p.getInt("stryd2Battery", -1); set(v) = p.edit().putInt("stryd2Battery", v).apply()
+
     var units: Units get() = if (p.getString("units", "mi") == "km") Units.KM else Units.MILES
         set(v) = p.edit().putString("units", if (v == Units.KM) "km" else "mi").apply()
     var gps: Boolean get() = p.getBoolean("gps", false); set(v) = p.edit().putBoolean("gps", v).apply()

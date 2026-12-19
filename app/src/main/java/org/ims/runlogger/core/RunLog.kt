@@ -14,8 +14,8 @@ object LogLines {
         Json.obj("t" to t, "m" to m, "k" to k, *p)
 
     fun hr(t: Long, m: Long, bpm: Int, rr: List<Int>) = base(t, m, "hr", "bpm" to bpm, "rr" to rr)
-    fun rsc(t: Long, m: Long, r: RscReading) = base(
-        t, m, "rsc", "spd" to r.speedMps, "cad" to r.cadenceSpm, "stride" to r.strideLengthM, "dist" to r.totalDistanceM, "run" to r.running
+    fun rsc(t: Long, m: Long, r: RscReading, dev: String = "stryd") = base(
+        t, m, "rsc", "dev" to dev, "spd" to r.speedMps, "cad" to r.cadenceSpm, "stride" to r.strideLengthM, "dist" to r.totalDistanceM, "run" to r.running
     )
     fun power(t: Long, m: Long, w: Int) = base(t, m, "power", "w" to w)
     fun raw(t: Long, m: Long, dev: String, chr: String, bytes: ByteArray) = base(t, m, "raw", "dev" to dev, "chr" to chr, "hex" to hex(bytes))
@@ -86,5 +86,37 @@ class DistanceTracker {
             meters += lastSpeed * dt
         }
         lastT = tMs; lastSpeed = speedMps
+    }
+}
+
+/**
+ * Distance when one or two Stryd pods are used. Follows one pod (the first that reports) and, if that one is silent
+ * for 10 s, carries on from the other pod. The distance the other pod covered while the first was silent is counted,
+ * so nothing is lost and nothing jumps. Never goes backwards.
+ */
+class DualDistance {
+    private val trackers = HashMap<String, DistanceTracker>()
+    private val lastSeen = HashMap<String, Long>()
+    private val history = HashMap<String, ArrayDeque<Pair<Long, Double>>>()    // (time, meters) per pod, last 2 minutes
+    private var active: String? = null
+    private var offset = 0.0
+    var meters = 0.0; private set
+
+    fun onRsc(role: String, tMs: Long, speedMps: Double, rawTotalM: Double?) {
+        val tr = trackers.getOrPut(role) { DistanceTracker() }
+        tr.onRsc(tMs, speedMps, rawTotalM)
+        val h = history.getOrPut(role) { ArrayDeque() }
+        h.addLast(tMs to tr.meters)
+        while (h.size > 1 && tMs - h.first().first > 120_000L) h.removeFirst()
+        lastSeen[role] = tMs
+        val cur = active
+        if (cur == null) { active = role; offset = 0.0 }
+        else if (cur != role && tMs - (lastSeen[cur] ?: 0L) > 10_000L) {
+            // where was this pod when the other one went quiet?
+            val since = lastSeen[cur] ?: 0L
+            val atThen = h.lastOrNull { it.first <= since }?.second ?: h.first().second
+            active = role; offset = meters - atThen
+        }
+        if (active == role) meters = maxOf(meters, offset + tr.meters)
     }
 }
