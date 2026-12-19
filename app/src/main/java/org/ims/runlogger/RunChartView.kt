@@ -14,14 +14,22 @@ import org.ims.runlogger.core.Units
  * Pace is drawn as a 5 s average so it is readable; the numbers shown at the cursor use the same average.
  * With two pods, the left foot is a solid line and the right foot a dashed line.
  */
-class RunChartView(ctx: Context, private val s: RunSeries, private val units: Units, private val onCursor: (Int) -> Unit) : View(ctx) {
+class RunChartView(ctx: Context, private val s: RunSeries, private val units: Units, private val page: Int, private val onCursor: (Int) -> Unit) : View(ctx) {
     var cursor = 0
         set(v) { field = v.coerceIn(0, maxOf(0, s.n - 1)); invalidate() }
 
     val paceSmooth: DoubleArray = RunSeries.smooth(s.speed, 5)
 
     private class Chart(val title: String, val lines: List<DoubleArray>, val dashed: List<Boolean>, val fmt: (Double) -> String, val invert: Boolean = false)
-    private val charts: List<Chart> = run {
+    private val charts: List<Chart> = if (page == 1) run {
+        val two = s.twoPods
+        listOf("gct", "vo", "fp", "lss", "ilr", "vr").mapNotNull { k -> s.metric(k) }.map { m ->
+            val dec = m.decimals
+            val f: (Double) -> String = { v -> if (dec == 0) Math.round(v).toString() else String.format(java.util.Locale.US, "%.${dec}f", v) }
+            if (two) Chart("${m.name} (${m.unit})  solid = left, dashed = right", listOf(m.l, m.r), listOf(false, true), f)
+            else Chart("${m.name} (${m.unit})", listOf(m.avg), listOf(false), f)
+        }
+    } else run {
         val hr = s.asDoubles(s.hr)
         val two = s.twoPods
         listOf(

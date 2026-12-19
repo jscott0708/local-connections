@@ -29,6 +29,10 @@ object FitDecoder {
                 val n = u(b, i++)
                 val fl = ArrayList<Triple<Int, Int, Int>>()
                 repeat(n) { fl.add(Triple(u(b, i), u(b, i + 1), u(b, i + 2))); i += 3 }
+                if (h and 0x20 != 0) {        // developer fields: shown under key 1000 + field number, as unsigned numbers
+                    val nd = u(b, i++)
+                    repeat(nd) { fl.add(Triple(1000 + u(b, i), u(b, i + 1), if (u(b, i + 1) == 2) 0x84 else 0x02)); i += 3 }
+                }
                 defs[local] = Def(g, fl)
             } else {
                 val d = defs[local] ?: error("data before definition")

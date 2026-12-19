@@ -522,3 +522,47 @@ class RunSeriesTests {
         assertEquals(60, sm.balanceRightPct); assertEquals(170, sm.avgCadL); assertEquals(174, sm.avgCadR)
     }
 }
+
+class StrydDynamicsTests {
+    // packets taken from the real 2h17m run (pod "stryd"); the Garmin file recorded gct 247, VO 63, form power 62-63, LSS ~9.6-9.9, vertical ratio ~6.0-6.1
+    private val a = Parsers.hexToBytes("3233a300f7003e003f004d00a6fbffff9a040600")
+    private val b = Parsers.hexToBytes("3600000058020000000000000000000000000000")
+    @Test fun decodesRealPackets() {
+        val d = Parsers.strydDynA(a)!!
+        assertEquals(51, d.impactLoading); assertEquals(247, d.gctMs); assertEquals(62, d.voMm); assertEquals(63, d.formPowerW)
+        assertEquals(9.625, d.lssKnPerM, 1e-9); assertEquals(40.75, d.humidityPct, 1e-9); assertEquals(11.78, d.tempC, 1e-9); assertEquals(6, d.airPowerW); assertTrue(d.moving)
+        assertEquals(600, Parsers.strydVerticalRatioX100(b)); assertNull(Parsers.strydVerticalRatioX100(a)); assertNull(Parsers.strydDynA(b))
+    }
+    @Test fun stillPodGivesNoDynamics() {
+        val still = Parsers.hexToBytes("32007a000000000000000000a9fcffff260b0000")
+        assertFalse(Parsers.strydDynA(still)!!.moving); assertNull(Parsers.strydVerticalRatioX100(Parsers.hexToBytes("3600000000000000000000000000000000000000")))
+    }
+    @Test fun fitCarriesDynamicsAndBalance() {
+        val d = tmpDir(); val log = File(d, "d.raw.jsonl"); val w = JsonlWriter(log); val T = FakeRun.T0
+        w.write(LogLines.event(T, 1000, "start"))
+        val chr = "7e78aa19-72cd-d3b8-a81f-5b7e589bea0f"
+        for (s in 1..20) {
+            val t = T + s * 1000L; val m = 1000L + s * 1000L
+            for ((dev, hex) in listOf("stryd" to "3233a300f7003e003f004d00a6fbffff9a040600", "stryd2" to "3233a300fb003e003f004d00a6fbffff9a040600")) {
+                w.write(LogLines.rsc(t, m, RscReading(3.0, 178, 1.0, s * 3.0, true), dev)); w.write(LogLines.raw(t, m, dev, chr, Parsers.hexToBytes(hex)))
+                w.write(LogLines.raw(t, m, dev, chr, Parsers.hexToBytes("3600000058020000000000000000000000000000")))
+            }
+        }
+        w.close()
+        val fit = File(d, "d.fit"); FitBuilder.build(log, fit)
+        val recs = FitDecoder.decode(fit).filter { it.global == 20 }
+        val r = recs[10].fields
+        assertEquals(620L, r[39]); assertEquals(2490L, r[41]); assertEquals(600L, r[83])           // 62 mm, (247+251)/2 = 249 ms, 6.00 %
+        assertEquals(4960L, r[84])                                                                   // left share 247/(247+251) = 49.60 %
+        assertEquals(63L, r[1000]); assertEquals(77L, r[1001]); assertEquals(51L, r[1002]); assertEquals(6L, r[1003])
+        assertEquals(163L, r[1004]); assertEquals(1178L, r[1005])
+        assertEquals(Math.round(249 * 89 / 6.0), r[40])                                              // stance % x100 from ground contact and strides/min
+        assertEquals(Math.round(3.0 * 300000 / 89), r[85])                                           // step length
+        val ser = RunSeries.build(log)
+        assertEquals(249.0, ser.metric("gct")!!.avg[10], 1e-9); assertEquals(247.0, ser.metric("gct")!!.l[10], 1e-9); assertEquals(251.0, ser.metric("gct")!!.r[10], 1e-9)
+        assertEquals(6.0, ser.metric("vr")!!.mean()!!, 1e-9); assertEquals(9.625, ser.metric("lss")!!.mean()!!, 1e-9)
+        assertEquals(249, ser.splits(20.0)[0].gct)
+        val msgs = FitDecoder.decode(fit)
+        assertEquals(1, msgs.count { it.global == 207 }); assertEquals(6, msgs.count { it.global == 206 })
+    }
+}

@@ -21,6 +21,9 @@ object FitBase {
 /** A field in a definition message. [bytes] is the total size (array = several elements; string = byte length). */
 class Fd(val num: Int, val type: Int, val bytes: Int = FitBase.size(type))
 
+/** A developer (custom) field: described once by a field_description message with the same developer index and number. */
+class Dfd(val num: Int, val type: Int, val devIndex: Int)
+
 object FitCrc {
     private val T = intArrayOf(0x0000, 0xCC01, 0xD801, 0x1400, 0xF001, 0x3C00, 0x2800, 0xE401, 0xA001, 0x6C00, 0x7800, 0xB401, 0x5000, 0x9C01, 0x8801, 0x4400)
     fun update(crc: Int, b: Int): Int {
@@ -44,14 +47,17 @@ class FitWriter(private val file: File, private val profileVersion: Int = 2140) 
     private fun put(b: ByteArray) { buf.write(b); dataBytes += b.size; if (buf.size() >= 60 * 1024) drain() }
     private fun drain() { raf.write(buf.toByteArray()); buf.reset() }
 
-    fun define(local: Int, globalMsg: Int, fields: List<Fd>) {
+    /** Developer fields come after the normal ones in both the definition and in every data message. */
+    fun define(local: Int, globalMsg: Int, fields: List<Fd>, dev: List<Dfd> = emptyList()) {
         require(local in 0..15)
-        defs[local] = fields
+        defs[local] = fields + dev.map { Fd(it.num, it.type) }
         val o = java.io.ByteArrayOutputStream()
-        o.write(0x40 or local); o.write(0); o.write(0)                 // header, reserved, little-endian
+        o.write(0x40 or (if (dev.isNotEmpty()) 0x20 else 0) or local)     // header, then reserved, little-endian
+        o.write(0); o.write(0)
         o.write(globalMsg and 0xFF); o.write((globalMsg shr 8) and 0xFF)
         o.write(fields.size)
         for (f in fields) { o.write(f.num); o.write(f.bytes); o.write(f.type) }
+        if (dev.isNotEmpty()) { o.write(dev.size); for (d in dev) { o.write(d.num); o.write(FitBase.size(d.type)); o.write(d.devIndex) } }
         put(o.toByteArray())
     }
 

@@ -14,6 +14,7 @@ object FitBuilder {
     private const val MSG_FILE_ID = 0; private const val MSG_SESSION = 18; private const val MSG_LAP = 19
     private const val MSG_RECORD = 20; private const val MSG_EVENT = 21; private const val MSG_DEVICE_INFO = 23
     private const val MSG_ACTIVITY = 34; private const val MSG_HRV = 78
+    private const val MSG_DEV_ID = 207; private const val MSG_FIELD_DESC = 206
 
     class Result(val records: Int, val laps: Int, val hrvValues: Int, val distanceM: Double, val timerMs: Long, val startUnixMs: Long, val skippedLines: Int, val hasGps: Boolean, val avgHr: Int? = null)
 
@@ -56,8 +57,13 @@ object FitBuilder {
                 add(Fd(253, FitBase.UINT32))
                 if (hasGps) { add(Fd(0, FitBase.SINT32)); add(Fd(1, FitBase.SINT32)); add(Fd(78, FitBase.UINT32)) }
                 add(Fd(3, FitBase.UINT8)); add(Fd(4, FitBase.UINT8)); add(Fd(5, FitBase.UINT32)); add(Fd(7, FitBase.UINT16)); add(Fd(53, FitBase.UINT8)); add(Fd(73, FitBase.UINT32)); add(Fd(30, FitBase.UINT8))
+                // running dynamics (standard FIT fields, same ones Garmin watches write): vertical oscillation, stance %, stance time, vertical ratio, stance balance, step length
+                add(Fd(39, FitBase.UINT16)); add(Fd(40, FitBase.UINT16)); add(Fd(41, FitBase.UINT16)); add(Fd(83, FitBase.UINT16)); add(Fd(84, FitBase.UINT16)); add(Fd(85, FitBase.UINT16))
             }
-            w.define(3, MSG_RECORD, rec)
+            // Stryd's own numbers have no standard FIT field, so they are developer fields (stored as the sensor's own integers + a scale)
+            w.define(8, MSG_DEV_ID, listOf(Fd(2, FitBase.UINT16), Fd(1, FitBase.UINT8, 16), Fd(3, FitBase.UINT8)))
+            w.define(9, MSG_FIELD_DESC, listOf(Fd(0, FitBase.UINT8), Fd(1, FitBase.UINT8), Fd(2, FitBase.UINT8), Fd(3, FitBase.STRING, 24), Fd(8, FitBase.STRING, 12), Fd(6, FitBase.UINT8), Fd(14, FitBase.UINT16)))
+            w.define(3, MSG_RECORD, rec, (0..5).map { Dfd(it, FitBase.UINT16, 0) })
             w.define(4, MSG_HRV, listOf(Fd(0, FitBase.UINT16, 10)))
             val lapF = ArrayList<Fd>().apply {
                 add(Fd(254, FitBase.UINT16)); add(Fd(253, FitBase.UINT32)); add(Fd(0, FitBase.ENUM)); add(Fd(1, FitBase.ENUM)); add(Fd(2, FitBase.UINT32))
@@ -78,6 +84,10 @@ object FitBuilder {
 
             // ---- file_id, device_info x3, timer start
             w.data(0, 4L, 255L, 0L, fitTs(startMs), "IMS Kompakt")
+            w.data(8, 255L, List(16) { (0x49 + it).toLong() }, 0L)           // developer_data_id: index 0 = IMS Run Logger
+            for ((i, d) in listOf(Triple("Form Power", "W", 1), Triple("Leg Spring Stiffness", "kN/m", 8), Triple("Impact Loading Rate", "bw/s", 1),
+                    Triple("Air Power", "W", 1), Triple("Stryd Humidity", "%", 4), Triple("Stryd Temperature", "C", 100)).withIndex())
+                w.data(9, 0L, i.toLong(), 0x84L, d.first, d.second, d.third.toLong(), 20L)
             val order = listOf("phone", "h10", "stryd")
             for ((idx, role) in order.withIndex()) {
                 val d = devices[role] ?: Dev(role, null, null, null, null, null)
@@ -91,7 +101,8 @@ object FitBuilder {
             val dist = DualDistance()
             var hr: Int? = null; var hrT = 0L
             // One or two Stryd pods ("stryd", "stryd2"): the record uses the average of the pods that are talking.
-            class Pod { var cad: Int? = null; var cadT = 0L; var spd: Double? = null; var spdT = 0L; var pw: Int? = null; var pwT = 0L }
+            class Pod { var cad: Int? = null; var cadT = 0L; var spd: Double? = null; var spdT = 0L; var pw: Int? = null; var pwT = 0L
+                var dyn: Parsers.DynA? = null; var dynT = 0L; var vr: Int? = null; var vrT = 0L }
             val pods = HashMap<String, Pod>()
             fun pod(role: String?) = pods.getOrPut(if (role == "stryd2") "stryd2" else "stryd") { Pod() }
             var lat: Double? = null; var lon: Double? = null; var alt: Double? = null; var gpsT = 0L
@@ -128,6 +139,14 @@ object FitBuilder {
                 val s = pods.values.filter { it.spd != null && fresh(it.spdT) }.map { it.spd!! }.let { if (it.isEmpty()) null else it.average() }
                 val p = pods.values.filter { it.pw != null && fresh(it.pwT) }.map { it.pw!! }.let { if (it.isEmpty()) null else Math.round(it.average()).toInt() }
                 val fc = c?.let { it to 0 }          // log value is already strides/min, which is what FIT wants
+                // Stryd running dynamics: pods that are moving and recent; two pods are averaged, and also give a left/right balance
+                val dp = pods.entries.filter { val d = it.value.dyn; d != null && d.moving && fresh(it.value.dynT) }
+                fun avgD(f: (Parsers.DynA) -> Double): Double? = if (dp.isEmpty()) null else dp.map { f(it.value.dyn!!) }.average()
+                val gct = avgD { it.gctMs.toDouble() }; val vo = avgD { it.voMm.toDouble() }
+                val vrs = pods.values.filter { it.vr != null && fresh(it.vrT) }.map { it.vr!! }; val vr = if (vrs.isEmpty()) null else vrs.average()
+                val gl = pods["stryd"]?.takeIf { it.dyn?.moving == true && fresh(it.dynT) }?.dyn?.gctMs
+                val gr = pods["stryd2"]?.takeIf { it.dyn?.moving == true && fresh(it.dynT) }?.dyn?.gctMs
+                val stepMm = if (c != null && c > 0 && s != null && s > 0.3) s * 300000.0 / c else null     // metres per step x 1000 x 10 (scale 10)
                 val vals = ArrayList<Any?>()
                 vals.add(fitTs(secStart))
                 if (hasGps) {
@@ -141,6 +160,14 @@ object FitBuilder {
                 // Left/right balance from the two pods' power (FIT: bit 7 set = value is the RIGHT share, in percent).
                 val pl = pods["stryd"]?.takeIf { it.pw != null && fresh(it.pwT) }?.pw; val pr = pods["stryd2"]?.takeIf { it.pw != null && fresh(it.pwT) }?.pw
                 vals.add(if (pl != null && pr != null && pl + pr > 0) (0x80 or Math.round(pr * 100.0 / (pl + pr)).toInt()).toLong() else null)
+                vals.add(vo?.let { Math.round(it * 10) }); vals.add(if (gct != null && c != null && c > 0) Math.round(gct * c / 6.0) else null)
+                vals.add(gct?.let { Math.round(it * 10) }); vals.add(vr?.let { Math.round(it) })
+                vals.add(if (gl != null && gr != null) Math.round(gl * 10000.0 / (gl + gr)) else null)       // left share of ground contact, % x100 (TODO-VERIFY which side Garmin calls 100%)
+                vals.add(stepMm?.let { Math.round(it) })
+                vals.add(avgD { it.formPowerW.toDouble() }?.let { Math.round(it) }); vals.add(avgD { it.lssX8.toDouble() }?.let { Math.round(it) })
+                vals.add(avgD { it.impactLoading.toDouble() }?.let { Math.round(it) }); vals.add(avgD { it.airPowerW.toDouble() }?.let { Math.round(it) })
+                val ha = pods.values.filter { it.dyn != null && fresh(it.dynT) }
+                vals.add(if (ha.isEmpty()) null else Math.round(ha.map { it.dyn!!.humidityX4 }.average())); vals.add(if (ha.isEmpty()) null else Math.round(ha.map { it.dyn!!.tempX100 }.average()))
                 w.data(3, *vals.toTypedArray())
                 records++
                 // HRV: every RR since the previous record, in order, up to 5 per message
@@ -188,8 +215,15 @@ object FitBuilder {
                     }
                     "power" -> e.f.int("w")?.let { if (it >= 0) { val pd = pod(e.f.str("dev")); pd.pw = it; pd.pwT = ms } }
                     // Power is kept as the sensor's raw Cycling Power packet (0x2A63) in the log; decode it here.
-                    "raw" -> if (e.f.str("chr")?.startsWith("00002a63") == true) e.f.str("hex")?.let { h ->
-                        Parsers.power(Parsers.hexToBytes(h))?.let { if (it.watts >= 0) { val pd = pod(e.f.str("dev")); pd.pw = it.watts; pd.pwT = ms } }
+                    "raw" -> {
+                        val chr = e.f.str("chr") ?: ""
+                        if (chr.startsWith("00002a63")) e.f.str("hex")?.let { h ->
+                            Parsers.power(Parsers.hexToBytes(h))?.let { if (it.watts >= 0) { val pd = pod(e.f.str("dev")); pd.pw = it.watts; pd.pwT = ms } }
+                        } else if (chr.startsWith("7e78aa19")) e.f.str("hex")?.let { h ->
+                            val bytes = Parsers.hexToBytes(h); val pd = pod(e.f.str("dev"))
+                            Parsers.strydDynA(bytes)?.let { pd.dyn = it; pd.dynT = ms }
+                            Parsers.strydVerticalRatioX100(bytes)?.let { pd.vr = it; pd.vrT = ms }
+                        }
                     }
                     "gps" -> { lat = e.f.num("lat"); lon = e.f.num("lon"); alt = e.f.num("alt"); gpsT = ms }
                     "lap" -> closeLap(ms, false)

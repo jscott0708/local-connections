@@ -269,6 +269,19 @@ class MainActivity : Activity() {
         return sb.toString()
     }
 
+    private fun formReadout(s: RunSeries, i: Int, u: Units): String {
+        fun f(m: RunSeries.Metric, x: Double) = if (x.isNaN()) "--" else if (m.decimals == 0) Math.round(x).toString() else String.format(Locale.US, "%.${m.decimals}f", x)
+        val sb = StringBuilder("Time ${Fmt.clock(i.toLong())}    Distance ${Fmt.distance(s.dist[i], u)} ${u.label}")
+        for (k in listOf("gct", "vo", "fp", "lss", "ilr", "vr")) {
+            val m = s.metric(k) ?: continue
+            sb.append("\n${m.name} ${f(m, m.avg[i])} ${m.unit}" + (if (s.twoPods) "   (L ${f(m, m.l[i])}  R ${f(m, m.r[i])})" else ""))
+        }
+        if (s.twoPods) { val a = s.metric("gct")!!; if (!a.l[i].isNaN() && !a.r[i].isNaN()) { val l = Math.round(a.l[i] * 100 / (a.l[i] + a.r[i])).toInt(); sb.append("\nGround contact balance  L $l% / R ${100 - l}%") } }
+        val sp = s.speed[i]; val c = s.cad[i]
+        if (!sp.isNaN() && c > 0 && sp > 0.3) sb.append("\nStep length " + String.format(Locale.US, "%.2f", sp / (c / 60.0)) + " m")
+        return sb.toString()
+    }
+
     private fun runDetail() {
         val r = runInfo ?: run { show(Screen.RUNS); return }
         text(SimpleDateFormat("EEE MMM d, HH:mm", Locale.US).format(Date(r.startMs)), 22f, true)
@@ -277,7 +290,7 @@ class MainActivity : Activity() {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         fun tab(label: String, n: Int) {
             val b = Button(this).apply {
-                text = label; textSize = 18f; isAllCaps = false
+                text = label; textSize = 15f; isAllCaps = false
                 setTextColor(if (runTab == n) Color.WHITE else Color.BLACK)
                 background = GradientDrawable().apply { setColor(if (runTab == n) Color.BLACK else Color.WHITE); setStroke(dp(3), Color.BLACK); cornerRadius = 0f }
                 setOnClickListener { runTab = n; render() }
@@ -285,25 +298,26 @@ class MainActivity : Activity() {
             }
             row.addView(b)
         }
-        tab("Graphs", 0); tab("Splits", 1); tab("Averages", 2)
+        tab("Graphs", 0); tab("Form", 3); tab("Splits", 1); tab("Averages", 2)
         root.addView(row)
-        when (runTab) { 0 -> runGraphs(s); 1 -> runSplits(s); else -> runAverages(s) }
+        when (runTab) { 0 -> runGraphs(s, 0); 3 -> runGraphs(s, 1); 1 -> runSplits(s); else -> runAverages(s) }
         button("Back") { show(Screen.RUNS) }
     }
 
-    private fun runGraphs(s: RunSeries) {
+    private fun runGraphs(s: RunSeries, page: Int) {
         val u = settings.units
         val ro = text("", 18f); readout = ro
-        val cv = RunChartView(this, s, u) { i -> chartCursor = i; ro.text = readoutText(s, i, u) }
+        val read: (Int) -> String = { i -> if (page == 1) formReadout(s, i, u) else readoutText(s, i, u) }
+        val cv = RunChartView(this, s, u, page) { i -> chartCursor = i; ro.text = read(i) }
         chart = cv
-        chartCursor = chartCursor.coerceIn(0, s.n - 1); cv.cursor = chartCursor; ro.text = readoutText(s, chartCursor, u)
+        chartCursor = chartCursor.coerceIn(0, s.n - 1); cv.cursor = chartCursor; ro.text = read(chartCursor)
         root.addView(cv)
         val steps = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         fun step(label: String, d: Int) {
             steps.addView(Button(this).apply {
                 text = label; textSize = 16f; isAllCaps = false; setTextColor(Color.BLACK)
                 background = GradientDrawable().apply { setColor(Color.WHITE); setStroke(dp(2), Color.BLACK); cornerRadius = 0f }
-                setOnClickListener { chartCursor = (chartCursor + d).coerceIn(0, s.n - 1); cv.cursor = chartCursor; ro.text = readoutText(s, chartCursor, u) }
+                setOnClickListener { chartCursor = (chartCursor + d).coerceIn(0, s.n - 1); cv.cursor = chartCursor; ro.text = read(chartCursor) }
                 layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
             })
         }
@@ -317,13 +331,13 @@ class MainActivity : Activity() {
         button(if (u == Units.MILES) "Showing miles  (tap for km)" else "Showing km  (tap for miles)", 18f, 52) { splitUnits = if (u == Units.MILES) Units.KM else Units.MILES; render() }
         val rows = s.splits(u.metersPer)
         if (rows.isEmpty()) { text("Not enough distance for a split yet.", 18f); return }
-        val tv = text("", 16f); tv.typeface = Typeface.MONOSPACE
-        val sb = StringBuilder(String.format(Locale.US, "%-4s%7s%8s%5s%5s%5s\n", "#", "Time", "Pace", "HR", "Pwr", "Cad"))
+        val tv = text("", 15f); tv.typeface = Typeface.MONOSPACE
+        val sb = StringBuilder(String.format(Locale.US, "%-3s%6s%7s%4s%4s%4s%4s\n", "#", "Time", "Pace", "HR", "Pwr", "Cad", "GCT"))
         fun x(v: Int?) = v?.toString() ?: "--"
         var partial: SplitNote? = null
         for (r in rows) {
             val pace = Fmt.pace(r.distM / r.timeS, u)
-            sb.append(String.format(Locale.US, "%-4s%7s%8s%5s%5s%5s\n", if (r.partial) "${r.number}*" else "${r.number}", Fmt.clock(Math.round(r.timeS)), pace, x(r.hr), x(r.power), x(r.cadence)))
+            sb.append(String.format(Locale.US, "%-3s%6s%7s%4s%4s%4s%4s\n", if (r.partial) "${r.number}*" else "${r.number}", Fmt.clock(Math.round(r.timeS)), pace, x(r.hr), x(r.power), x(r.cadence), x(r.gct)))
             if (r.partial) partial = SplitNote(r.distM)
         }
         tv.text = sb.toString()
@@ -347,7 +361,15 @@ class MainActivity : Activity() {
             sb.append("            L ${v(m.avgPowerL, " W")}   R ${v(m.avgPowerR, " W")}\n")
             m.balanceRightPct?.let { sb.append("Balance     L ${100 - it}% / R $it%\n") }
         }
-        val tv = text(sb.toString(), 18f); tv.typeface = Typeface.MONOSPACE
+        val dyn = StringBuilder()
+        for (mt in s.metrics) {
+            val a = mt.mean() ?: continue
+            fun f(x: Double?) = if (x == null) "--" else if (mt.decimals == 0) Math.round(x).toString() else String.format(Locale.US, "%.${mt.decimals}f", x)
+            dyn.append("${mt.name}  ${f(a)} ${mt.unit}" + (if (s.twoPods && mt.key !in listOf("hum", "temp")) "   L ${f(mt.mean(mt.l))}  R ${f(mt.mean(mt.r))}" else "") + "\n")
+        }
+        if (s.twoPods) { val g = s.metric("gct"); val l = g?.mean(g.l); val r = g?.mean(g.r); if (l != null && r != null) dyn.append("GCT balance  L ${Math.round(l * 100 / (l + r))}% / R ${100 - Math.round(l * 100 / (l + r))}%\n") }
+        if (dyn.isNotEmpty()) sb.append("\nRunning form (averages)\n").append(dyn)
+        val tv = text(sb.toString(), 15f); tv.typeface = Typeface.MONOSPACE
     }
 
     // ------------------------------------------------------------------ SETTINGS

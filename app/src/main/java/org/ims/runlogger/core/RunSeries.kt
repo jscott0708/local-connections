@@ -15,7 +15,13 @@ class RunSeries(
     val dist: DoubleArray,
     val rr: IntArray,
     val twoPods: Boolean,
+    val metrics: List<Metric> = emptyList(),
 ) {
+    /** A Stryd running-dynamics metric: average of the pods that are moving, plus each foot (NaN = no data). */
+    class Metric(val key: String, val name: String, val unit: String, val decimals: Int, val avg: DoubleArray, val l: DoubleArray, val r: DoubleArray) {
+        fun mean(a: DoubleArray = avg): Double? { var s = 0.0; var c = 0; for (v in a) if (!v.isNaN()) { s += v; c++ }; return if (c > 0) s / c else null }
+    }
+    fun metric(key: String) = metrics.firstOrNull { it.key == key }
     val n: Int get() = hr.size
 
     companion object {
@@ -29,7 +35,20 @@ class RunSeries(
             val cad = ArrayList<Int>(); val cL = ArrayList<Int>(); val cR = ArrayList<Int>()
             val pw = ArrayList<Int>(); val pL = ArrayList<Int>(); val pR = ArrayList<Int>()
             val ds = ArrayList<Double>(); val rrs = ArrayList<Int>()
-            class Pod { var cad: Int? = null; var cadT = 0L; var spd: Double? = null; var spdT = 0L; var pw: Int? = null; var pwT = 0L }
+            val defs: List<Triple<String, Triple<String, String, Int>, (Parsers.DynA?, Int?) -> Double?>> = listOf(
+                Triple("gct", Triple("Ground contact time", "ms", 0)) { a, _ -> a?.takeIf { it.moving }?.gctMs?.toDouble() },
+                Triple("vo", Triple("Vertical oscillation", "mm", 0)) { a, _ -> a?.takeIf { it.moving }?.voMm?.toDouble() },
+                Triple("fp", Triple("Form power", "W", 0)) { a, _ -> a?.takeIf { it.moving }?.formPowerW?.toDouble() },
+                Triple("lss", Triple("Leg spring stiffness", "kN/m", 1)) { a, _ -> a?.takeIf { it.moving }?.lssKnPerM },
+                Triple("ilr", Triple("Impact loading rate", "bw/s", 0)) { a, _ -> a?.takeIf { it.moving }?.impactLoading?.toDouble() },
+                Triple("vr", Triple("Vertical ratio", "%", 2)) { _, v -> v?.let { it / 100.0 } },
+                Triple("air", Triple("Air power", "W", 0)) { a, _ -> a?.takeIf { it.moving }?.airPowerW?.toDouble() },
+                Triple("hum", Triple("Humidity", "%", 0)) { a, _ -> a?.humidityPct },
+                Triple("temp", Triple("Temperature (pod)", "C", 1)) { a, _ -> a?.tempC },
+            )
+            val mAvg = defs.map { ArrayList<Double>() }; val mL = defs.map { ArrayList<Double>() }; val mR = defs.map { ArrayList<Double>() }
+            class Pod { var cad: Int? = null; var cadT = 0L; var spd: Double? = null; var spdT = 0L; var pw: Int? = null; var pwT = 0L
+                var dyn: Parsers.DynA? = null; var dynT = 0L; var vr: Int? = null; var vrT = 0L }
             val pods = HashMap<String, Pod>()
             fun pod(role: String?) = pods.getOrPut(if (role == "stryd2") "stryd2" else "stryd") { Pod() }
             val dist = DualDistance()
@@ -50,6 +69,13 @@ class RunSeries(
                 cL.add(if (l?.cad != null && fresh(l.cadT)) l.cad!! * 2 else -1); cR.add(if (r?.cad != null && fresh(r.cadT)) r.cad!! * 2 else -1)
                 pL.add(if (l?.pw != null && fresh(l.pwT)) l.pw!! else -1); pR.add(if (r?.pw != null && fresh(r.pwT)) r.pw!! else -1)
                 ds.add(dist.meters)
+                for ((k, d) in defs.withIndex()) {
+                    fun v(pd: Pod?): Double? = if (pd == null) null else d.third(if (fresh(pd.dynT)) pd.dyn else null, if (fresh(pd.vrT)) pd.vr else null)
+                    val vl = v(pods["stryd"]); val vr2 = v(pods["stryd2"])
+                    mL[k].add(vl ?: Double.NaN); mR[k].add(vr2 ?: Double.NaN)
+                    val both = listOfNotNull(vl, vr2)
+                    mAvg[k].add(if (both.isEmpty()) Double.NaN else both.average())
+                }
             }
             fun advance(ms: Long) {
                 val target = (ms / 1000).coerceAtLeast(0)
@@ -73,6 +99,10 @@ class RunSeries(
                     "power" -> e.f.int("w")?.let { if (it >= 0) { val pd = pod(e.f.str("dev")); pd.pw = it; pd.pwT = ms } }
                     "raw" -> if (e.f.str("chr")?.startsWith("00002a63") == true) e.f.str("hex")?.let { x ->
                         Parsers.power(Parsers.hexToBytes(x))?.let { if (it.watts >= 0) { val pd = pod(e.f.str("dev")); pd.pw = it.watts; pd.pwT = ms } }
+                    } else if (e.f.str("chr")?.startsWith("7e78aa19") == true) e.f.str("hex")?.let { x ->
+                        val bytes = Parsers.hexToBytes(x); val pd = pod(e.f.str("dev"))
+                        Parsers.strydDynA(bytes)?.let { pd.dyn = it; pd.dynT = ms }
+                        Parsers.strydVerticalRatioX100(bytes)?.let { pd.vr = it; pd.vrT = ms }
                     }
                     "event" -> when (e.f.str("e")) {
                         "pause" -> paused = true
@@ -82,7 +112,8 @@ class RunSeries(
             }
             advance(lastMs + 1000)
             return RunSeries(firstT, hr.toIntArray(), sp.toDoubleArray(), cad.toIntArray(), cL.toIntArray(), cR.toIntArray(),
-                pw.toIntArray(), pL.toIntArray(), pR.toIntArray(), ds.toDoubleArray(), rrs.toIntArray(), pods.containsKey("stryd2"))
+                pw.toIntArray(), pL.toIntArray(), pR.toIntArray(), ds.toDoubleArray(), rrs.toIntArray(), pods.containsKey("stryd2"),
+                defs.mapIndexed { k, d -> Metric(d.first, d.second.first, d.second.second, d.second.third, mAvg[k].toDoubleArray(), mL[k].toDoubleArray(), mR[k].toDoubleArray()) })
         }
 
         /** Moving average over `w` seconds, ignoring gaps; NaN where the whole window is empty. */
@@ -100,7 +131,7 @@ class RunSeries(
     fun asDoubles(a: IntArray) = DoubleArray(a.size) { if (a[it] < 0) Double.NaN else a[it].toDouble() }
 
     /** One row of the split table. */
-    class SplitRow(val number: Int, val distM: Double, val timeS: Double, val hr: Int?, val power: Int?, val cadence: Int?, val partial: Boolean)
+    class SplitRow(val number: Int, val distM: Double, val timeS: Double, val hr: Int?, val power: Int?, val cadence: Int?, val partial: Boolean, val gct: Int? = null)
 
     private fun avg(a: IntArray, lo: Int, hi: Int): Int? {
         var s = 0L; var c = 0
@@ -115,7 +146,7 @@ class RunSeries(
         var next = unitM; var prevT = 0.0; var number = 1
         fun row(t0: Double, t1: Double, d: Double, partial: Boolean) {
             val lo = Math.ceil(t0).toInt(); var hi = Math.ceil(t1).toInt(); if (hi <= lo) hi = lo + 1
-            out.add(SplitRow(number++, d, t1 - t0, avg(hr, lo, hi), avg(pw, lo, hi), avg(cad, lo, hi), partial))
+            out.add(SplitRow(number++, d, t1 - t0, avg(hr, lo, hi), avg(pw, lo, hi), avg(cad, lo, hi), partial, metric("gct")?.let { m -> var sm = 0.0; var c = 0; for (i in lo until minOf(hi, n)) if (!m.avg[i].isNaN()) { sm += m.avg[i]; c++ }; if (c > 0) Math.round(sm / c).toInt() else null }))
         }
         for (i in 1 until n) {
             while (dist[i] >= next && dist[i] > dist[i - 1]) {

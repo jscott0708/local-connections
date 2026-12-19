@@ -83,4 +83,29 @@ object Parsers {
         val frac = if (stepsPerMin % 2 == 1) 64 else 0
         return strides to frac
     }
+
+    // ---- Stryd's own stream (service 7e78aa18, characteristic 7e78aa19), ~1 packet of each type per second.
+    // Decoded by lining raw packets up against a Garmin file that carries the same data under Stryd's own field names
+    // (agreement over a 2h17m run: ground contact, vertical oscillation, form power, leg spring stiffness, impact loading,
+    // humidity, temperature, air power and vertical ratio all matched; means within 1-2%).
+    // Packet 0x32 ("A"), little-endian: [1] impact loading (bw/s)  [2-3] humidity x4 (%)  [4-5] ground contact (ms)
+    //   [6-7] vertical oscillation (mm)  [8-9] form power (W)  [10-11] leg spring stiffness x8 (kN/m)
+    //   [12-15] int32, not identified  [16-17] temperature x100 (C)  [18-19] air power (W)
+    // Packet 0x36 ("B"): [4-5] vertical ratio x100 (%).  Everything else seen so far in B is zero.
+    // While the pod is not moving, ground contact / oscillation / power values are 0 (humidity and temperature still arrive).
+    class DynA(val impactLoading: Int, val humidityX4: Int, val gctMs: Int, val voMm: Int, val formPowerW: Int, val lssX8: Int, val tempX100: Int, val airPowerW: Int) {
+        val moving: Boolean get() = gctMs > 0
+        val humidityPct: Double get() = humidityX4 / 4.0
+        val tempC: Double get() = tempX100 / 100.0
+        val lssKnPerM: Double get() = lssX8 / 8.0
+    }
+    fun strydDynA(b: ByteArray): DynA? {
+        if (b.size < 20 || (b[0].toInt() and 0xFF) != 0x32) return null
+        return DynA(u8(b, 1), u16(b, 2), u16(b, 4), u16(b, 6), u16(b, 8), u16(b, 10), u16(b, 16), u16(b, 18))
+    }
+    /** Vertical ratio x100 (percent), or null when the pod is still. */
+    fun strydVerticalRatioX100(b: ByteArray): Int? {
+        if (b.size < 20 || (b[0].toInt() and 0xFF) != 0x36) return null
+        return u16(b, 4).takeIf { it > 0 }
+    }
 }

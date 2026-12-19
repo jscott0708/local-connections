@@ -22,7 +22,11 @@ def check(path):
         loc=h&15
         if h&0x40:
             assert b[i+1]==0; g=struct.unpack_from('<H',b,i+2)[0]; n=b[i+4]; i+=5
-            f=[(b[i+3*k],b[i+3*k+1],b[i+3*k+2]) for k in range(n)]; i+=3*n; defs[loc]=(g,f)
+            f=[(b[i+3*k],b[i+3*k+1],b[i+3*k+2]) for k in range(n)]; i+=3*n
+            if h&0x20:   # developer fields
+                nd=b[i]; i+=1
+                f+=[(1000+b[i+3*k],b[i+3*k+1],0) for k in range(nd)]; i+=3*nd
+            defs[loc]=(g,f)
         else:
             g,f=defs[loc]; start=i
             for num,sz,ty in f:
