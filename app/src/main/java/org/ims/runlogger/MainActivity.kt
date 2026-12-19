@@ -74,6 +74,7 @@ class MainActivity : Activity() {
         }.start()
         screen = if (RecordingService.isRecording) Screen.RUNNING else Screen.HOME
         render()
+        if (settings.autoUpdate && !RecordingService.isRecording && SyncWorker.onWifi(this)) Updater.check(this) { updateMsg = it; if (screen == Screen.HOME) render() }
     }
 
     override fun onResume() { super.onResume(); ui.postDelayed(refresher, 3000) }
@@ -125,7 +126,10 @@ class MainActivity : Activity() {
         button("Settings") { show(Screen.SETTINGS) }
         button("Sync now") { if (SyncWorker.onWifi(this)) { SyncWorker.syncNow(this); toast("Syncing in the background") } else toast("Not on Wi-Fi") }
         button("Help") { show(Screen.HELP) }
+        text("Version " + Updater.installedName(this) + (updateMsg?.let { "  -  $it" } ?: ""), 14f)
+        button("Update app", 18f, 52) { Updater.check(this) { updateMsg = it; if (screen == Screen.HOME) render() } }
     }
+    private var updateMsg: String? = null
 
     private fun sensorLine(mac: String?, state: String, batt: Int?): String =
         if (mac == null) "not set up (Settings)" else state.let { if (it == "not set up") "ready" else it } + (batt?.let { " $it%" } ?: "")
@@ -222,12 +226,13 @@ class MainActivity : Activity() {
         button("Pick Stryd", 20f, 56) { requestThen(listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)) { show(Screen.SCAN_STRYD) } }
 
         var units = settings.units; var gps = settings.gps; var auto = settings.autoPause; var byDist = settings.splitByDistance
-        var sms = settings.smsOn; var race = settings.raceMode
-        lateinit var bUnits: Button; lateinit var bGps: Button; lateinit var bAuto: Button; lateinit var bMode: Button; lateinit var bSms: Button; lateinit var bRace: Button
+        var sms = settings.smsOn; var race = settings.raceMode; var autoUp = settings.autoUpdate
+        lateinit var bUnits: Button; lateinit var bGps: Button; lateinit var bAuto: Button; lateinit var bMode: Button; lateinit var bSms: Button; lateinit var bRace: Button; lateinit var bUp: Button
         bUnits = button("Units: " + if (units == Units.MILES) "miles" else "km", 20f, 56) { units = if (units == Units.MILES) Units.KM else Units.MILES; bUnits.text = "Units: " + if (units == Units.MILES) "miles" else "km" }
         bGps = button("Record GPS: " + onOff(gps), 20f, 56) { gps = !gps; bGps.text = "Record GPS: " + onOff(gps) }
         bAuto = button("Auto-pause: " + onOff(auto), 20f, 56) { auto = !auto; bAuto.text = "Auto-pause: " + onOff(auto) }
 
+        bUp = button("Auto-update from GitHub: " + onOff(autoUp), 20f, 56) { autoUp = !autoUp; bUp.text = "Auto-update from GitHub: " + onOff(autoUp) }
         text("IMS server (home network)", 20f, true)
         val server = field("Server address", settings.server)
         val pin = field("IMS PIN (stored on this phone only)", settings.pin, pwd = true)
@@ -264,7 +269,7 @@ class MainActivity : Activity() {
         button("Save settings", 22f, 64) {
             settings.units = units; settings.gps = gps; settings.autoPause = auto; settings.server = server.text.toString(); settings.pin = pin.text.toString()
             settings.keepDays = keep.text.toString().toIntOrNull()?.coerceIn(0, 3650) ?: 30
-            settings.raceMode = race; settings.smsOn = sms
+            settings.raceMode = race; settings.smsOn = sms; settings.autoUpdate = autoUp
             settings.smsRecipients = rec.text.toString().split(',').map { it.trim() }.filter { it.isNotEmpty() }
             settings.splitByDistance = byDist
             settings.splitLength = len.text.toString().toDoubleOrNull()?.takeIf { it > 0 } ?: 1.0

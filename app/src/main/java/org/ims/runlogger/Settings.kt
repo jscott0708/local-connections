@@ -43,5 +43,6 @@ class Settings(ctx: Context) {
         }
         set(v) = p.edit().putString("smsFields", v.joinToString(",") { it.name }).apply()
     /** Race mode: no syncing while the phone is out, texting only. The radios themselves are switched in the phone's own settings. */
+    var autoUpdate: Boolean get() = p.getBoolean("autoUpdate", true); set(v) = p.edit().putBoolean("autoUpdate", v).apply()
     var raceMode: Boolean get() = p.getBoolean("raceMode", false); set(v) = p.edit().putBoolean("raceMode", v).apply()
 }

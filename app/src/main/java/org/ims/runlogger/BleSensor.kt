@@ -121,7 +121,7 @@ class BleSensor(private val ctx: Context, private val role: String, private val 
         val op = ops.removeFirstOrNull()
         if (op == null) {
             busy = false
-            if (!setupDone) { setupDone = true; gateRelease(this); startExtras() }   // standard data is subscribed: let the other sensor connect
+            if (!setupDone) { setupDone = true; gateRelease(this) }   // standard data is subscribed: let the other sensor connect
             return
         }
         busy = true
@@ -228,6 +228,9 @@ class BleSensor(private val ctx: Context, private val role: String, private val 
         private fun handleNotify(id: UUID, v: ByteArray) {
             // Every packet goes to the raw log; the well-known ones are also decoded.
             l.onRaw(role, id, v)
+            // Extra raw characteristics are only subscribed on the Stryd, and only after real speed/power data has arrived.
+            // On the H10 they stop the heart-rate stream (seen in the logs), so the H10 never gets them.
+            if (role == "stryd" && !extrasStarted && !safeMode && (id == RSC_CHR || id == CP_CHR)) main.post { if (!extrasStarted) startExtras() }
             when (id) {
                 HR_CHR -> Parsers.heartRate(v)?.let { l.onHr(it) }
                 RSC_CHR -> Parsers.rsc(v)?.let { l.onRsc(it) }

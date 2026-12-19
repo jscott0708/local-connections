@@ -19,11 +19,17 @@ android {
         applicationId = "org.ims.runlogger"
         minSdk = 31          // TODO-VERIFY: set to the Kompakt's real API level (Settings > About)
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        // Every GitHub build gets the next number, so the app can tell when a newer build exists.
+        val run = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        versionCode = run
+        versionName = "1.0.$run"
     }
 
     signingConfigs {
+        // Fixed key for the GitHub debug builds so each build can install over the last one. Not a secret: do not use it for anything else.
+        getByName("debug") {
+            storeFile = file("ci-debug.keystore"); storePassword = "android"; keyAlias = "androiddebugkey"; keyPassword = "android"
+        }
         if (ksProps.containsKey("storeFile")) {
             create("release") {
                 storeFile = file(ksProps.getProperty("storeFile"))

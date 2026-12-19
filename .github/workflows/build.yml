@@ -25,6 +25,8 @@ jobs:
       - name: Publish APK on the apk branch
         run: |
           mkdir /tmp/out && cp app/build/outputs/apk/debug/app-debug.apk /tmp/out/ims-run-logger-debug.apk
+          SHA=$(sha256sum /tmp/out/ims-run-logger-debug.apk | cut -d' ' -f1)
+          echo "{\"versionCode\":${GITHUB_RUN_NUMBER},\"versionName\":\"1.0.${GITHUB_RUN_NUMBER}\",\"apk\":\"ims-run-logger-debug.apk\",\"sha256\":\"${SHA}\"}" > /tmp/out/version.json
           cd /tmp/out && git init -q && git checkout -q -b apk && git add . \
             && git -c user.name=ci -c user.email=ci@example.com commit -qm "APK from ${GITHUB_SHA}" \
             && git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" apk
