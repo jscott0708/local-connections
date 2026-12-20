@@ -566,3 +566,26 @@ class StrydDynamicsTests {
         assertEquals(1, msgs.count { it.global == 207 }); assertEquals(6, msgs.count { it.global == 206 })
     }
 }
+
+class RunDeleteTests {
+    private fun mk(): File = java.nio.file.Files.createTempDirectory("del").toFile()
+    @Test fun deletesOnlyThatRunAndItsBookkeeping() {
+        val d = mk()
+        for (n in listOf("a.fit", "a.raw.jsonl", "b.fit", "b.raw.jsonl")) File(d, n).writeText("x$n")
+        val st = SyncState(File(d, "sync-state.json")); st.confirm("a.fit", File(d, "a.fit").length(), "h", 1L); st.confirm("b.fit", File(d, "b.fit").length(), "h", 1L)
+        File(d, "runs-index.json").writeText(Json.value(mapOf("runs" to mapOf("a.fit" to mapOf("start" to 1L), "b.fit" to mapOf("start" to 2L)))))
+        val r = RunDelete.delete(d, "a.fit")
+        assertTrue(r.wasSynced)
+        assertFalse(File(d, "a.fit").exists()); assertFalse(File(d, "a.raw.jsonl").exists())
+        assertTrue(File(d, "b.fit").exists()); assertTrue(File(d, "b.raw.jsonl").exists())
+        assertNull(SyncState(File(d, "sync-state.json")).get("a.fit")); assertNotNull(SyncState(File(d, "sync-state.json")).get("b.fit"))
+        val idx = Json.parseObject(File(d, "runs-index.json").readText())!!["runs"] as Map<*, *>
+        assertFalse(idx.containsKey("a.fit")); assertTrue(idx.containsKey("b.fit"))
+    }
+    @Test fun unsyncedIsReportedAndBadNamesRefused() {
+        val d = mk(); File(d, "c.fit").writeText("c")
+        assertFalse(RunDelete.delete(d, "c.fit").wasSynced)
+        for (bad in listOf("../c.fit", "x/c.fit", ".c.fit", "c.txt", "sync-state.json")) assertThrows(IllegalArgumentException::class.java) { RunDelete.delete(d, bad) }
+        File(d, "sync-state.json").writeText("{}"); assertTrue(File(d, "sync-state.json").exists())
+    }
+}

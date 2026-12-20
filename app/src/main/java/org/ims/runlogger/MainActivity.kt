@@ -244,7 +244,7 @@ class MainActivity : Activity() {
     private var chart: RunChartView? = null
 
     private fun openRun(r: Storage.RunInfo) {
-        runInfo = r; series = null; seriesMsg = "Loading…"; runTab = 0; chartCursor = 0; splitUnits = settings.units
+        runInfo = r; confirmDelete = false; series = null; seriesMsg = "Loading…"; runTab = 0; chartCursor = 0; splitUnits = settings.units
         show(Screen.RUN)
         val raw = Storage.rawFile(this, Storage.baseName(File(r.name)))
         Thread {
@@ -282,11 +282,28 @@ class MainActivity : Activity() {
         return sb.toString()
     }
 
+    private var confirmDelete = false
+
+    /** Delete button for the open run: two taps, and a plain warning if the server does not have it yet. */
+    private fun deleteSection(r: Storage.RunInfo) {
+        val dir = Storage.runsDir(this)
+        if (!confirmDelete) { button("Delete this run", 18f, 56) { if (RecordingService.live.recording) toast("Stop recording first") else { confirmDelete = true; render() } }; return }
+        val synced = SyncState(File(dir, "sync-state.json")).let { st -> File(dir, r.name).let { f -> f.exists() && st.isConfirmed(f) } }
+        text(if (synced) "Delete this run from the phone? The copy on the server stays."
+             else "This run has NOT reached the server yet. Deleting it here loses it for good. Delete anyway?", 18f, true)
+        button("Yes, delete it", 20f, 64) {
+            val res = try { RunDelete.delete(dir, r.name) } catch (e: Exception) { toast("Could not delete: ${e.message}"); null }
+            confirmDelete = false
+            if (res != null) { toast("Run deleted"); runInfo = null; series = null; show(Screen.RUNS) } else render()
+        }
+        button("No, keep it", 20f, 64) { confirmDelete = false; render() }
+    }
+
     private fun runDetail() {
         val r = runInfo ?: run { show(Screen.RUNS); return }
         text(SimpleDateFormat("EEE MMM d, HH:mm", Locale.US).format(Date(r.startMs)), 22f, true)
         val s = series
-        if (s == null) { text(seriesMsg, 18f); button("Back") { show(Screen.RUNS) }; return }
+        if (s == null) { text(seriesMsg, 18f); deleteSection(r); button("Back") { confirmDelete = false; show(Screen.RUNS) }; return }
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         fun tab(label: String, n: Int) {
             val b = Button(this).apply {
@@ -301,7 +318,8 @@ class MainActivity : Activity() {
         tab("Graphs", 0); tab("Form", 3); tab("Splits", 1); tab("Averages", 2)
         root.addView(row)
         when (runTab) { 0 -> runGraphs(s, 0); 3 -> runGraphs(s, 1); 1 -> runSplits(s); else -> runAverages(s) }
-        button("Back") { show(Screen.RUNS) }
+        deleteSection(r)
+        button("Back") { confirmDelete = false; show(Screen.RUNS) }
     }
 
     private fun runGraphs(s: RunSeries, page: Int) {
