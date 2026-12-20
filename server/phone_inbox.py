@@ -10,6 +10,8 @@ Endpoints (the caller must have passed the existing PIN gate first):
   GET  /__inbox/list          JSON list of .fit runs not yet imported
   GET  /__inbox/file/<name>   the bytes of one file
   POST /__inbox/done          body {"name": "<file>.fit"}: move it (and its .raw.jsonl) to inbox/runs/imported/
+  GET  /__inbox/phone-setup   {"address": "...", "pin": "..."}: what to type into the phone app's Settings
+                              (only answers if the server passed a setup_info function; the IMS page shows it)
 """
 import hashlib
 import json
@@ -49,7 +51,10 @@ def _sha256_file(path):
 
 
 class PhoneInbox:
-    def __init__(self, social_dir):
+    def __init__(self, social_dir, setup_info=None):
+        # setup_info: optional function returning {'address': 'http://192.168.1.190:8765', 'pin': '<the IMS PIN>'}.
+        # The PIN is read from the server's own setting at request time; it is never written into any file here.
+        self.setup_info = setup_info
         self.runs = os.path.join(social_dir, 'inbox', 'runs')
         self.imported = os.path.join(self.runs, 'imported')
         os.makedirs(self.imported, exist_ok=True)
@@ -189,6 +194,20 @@ def handle(h, inbox, method):
             _send_json(h, status, body or {})
             if status in (400, 411, 413):
                 h.close_connection = True   # body may be unread; do not reuse the connection
+        return True
+
+    if method == 'GET' and path == PREFIX + 'phone-setup':
+        if h.headers.get('X-IMS') != '1':
+            _send_json(h, 403, {'error': 'missing X-IMS header'})
+            return True
+        try:
+            info = inbox.setup_info() if inbox.setup_info else None
+        except Exception:
+            info = None
+        if not info:
+            _send_json(h, 404, {'error': 'phone setup info not configured on the server'})
+            return True
+        _send_json(h, 200, {'address': str(info.get('address', '')), 'pin': str(info.get('pin', ''))})
         return True
 
     if method == 'GET' and path == PREFIX + 'list':

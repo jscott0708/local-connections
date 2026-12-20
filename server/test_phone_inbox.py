@@ -38,7 +38,7 @@ class InboxTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.dir = tempfile.mkdtemp()
-        Handler.inbox = phone_inbox.PhoneInbox(cls.dir)
+        Handler.inbox = phone_inbox.PhoneInbox(cls.dir, setup_info=lambda: {'address': 'http://192.168.1.190:8765', 'pin': 'TESTPIN'})
         cls.srv = ThreadingHTTPServer(('127.0.0.1', PORT), Handler)
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
         cls.runs = os.path.join(cls.dir, 'inbox', 'runs')
@@ -65,6 +65,18 @@ class InboxTests(unittest.TestCase):
             for n in os.listdir(d):
                 p = os.path.join(d, n)
                 if os.path.isfile(p): os.unlink(p)
+
+    def test_phone_setup(self):
+        s, body = self.req('GET', '/__inbox/phone-setup')
+        self.assertEqual(s, 200)
+        self.assertEqual(json.loads(body), {'address': 'http://192.168.1.190:8765', 'pin': 'TESTPIN'})
+        self.assertEqual(self.req('GET', '/__inbox/phone-setup', cookie=False)[0], 401)   # behind the PIN gate
+        self.assertEqual(self.req('GET', '/__inbox/phone-setup', headers={'X-IMS': '0'})[0], 403)
+
+    def test_phone_setup_not_configured(self):
+        saved = Handler.inbox.setup_info; Handler.inbox.setup_info = None
+        try: self.assertEqual(self.req('GET', '/__inbox/phone-setup')[0], 404)
+        finally: Handler.inbox.setup_info = saved
 
     def test_requires_pin_cookie(self):
         self.assertEqual(self.put('a.fit', b'x', cookie=False)[0], 401)

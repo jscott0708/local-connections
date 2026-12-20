@@ -15,8 +15,13 @@ cp "IMS-HistoryView-Clawbox.html" "IMS-HistoryView-Clawbox (backup $(date +%Y-%m
 2. In `ims-server.py` add, near the other imports (mark with `# phone-inbox-v1`):
    ```python
    import phone_inbox  # phone-inbox-v1
-   PHONE_INBOX = phone_inbox.PhoneInbox(os.path.dirname(os.path.abspath(__file__)))  # phone-inbox-v1
+   PHONE_INBOX = phone_inbox.PhoneInbox(os.path.dirname(os.path.abspath(__file__)),
+       setup_info=lambda: {'address': 'http://192.168.1.190:8765', 'pin': <THE SERVER'S OWN PIN VARIABLE>})  # phone-inbox-v1
    ```
+   Replace `<THE SERVER'S OWN PIN VARIABLE>` with whatever `_gate()` already compares the typed PIN against (read it at request time).
+   Never paste the PIN's value into this file, the page, or any note. If the server only keeps a hash of the PIN and cannot give the real one, use `''`:
+   the IMS page then shows the address and tells you to type the PIN you already use to open IMS.
+   This powers `GET /__inbox/phone-setup`, which sits behind the same PIN gate as everything else.
 3. In each of `do_GET`, `do_PUT`, `do_POST`, **right after the existing `_gate()` check passes** and before the other routing, add one line (use the method name that matches):
    ```python
    if phone_inbox.handle(self, PHONE_INBOX, 'PUT'): return  # phone-inbox-v1
